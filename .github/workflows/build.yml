@@ -9,12 +9,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Instalar e Compilar
+      - name: Instalar bibliotecas
         run: |
           pip install -r requirements.txt pyinstaller
-          .\build_portable.bat pyinstaller
+      - name: Compilar VozInCore e VozInPonto
+        run: |
+          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInCore VozInCore.py
+          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInPonto VozInPonto.py
+          New-Item -ItemType Directory -Force -Path "dist_final\VozIn_Portable"
+          Copy-Item -Path "dist\VozInCore\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
+          Copy-Item -Path "dist\VozInPonto\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
+          if (Test-Path "config") { Copy-Item -Path "config" -Destination "dist_final\VozIn_Portable\" -Recurse -Force }
+          if (Test-Path "assets") { Copy-Item -Path "assets" -Destination "dist_final\VozIn_Portable\" -Recurse -Force }
       - name: Salvar ZIP para Download
         uses: actions/upload-artifact@v4
         with:
           name: VozIn_Portable_Windows
-          path: dist_portable/
+          path: dist_final/VozIn_Portable/
