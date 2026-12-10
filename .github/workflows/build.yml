@@ -15,28 +15,43 @@ jobs:
           $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
           if ($req) { pip install -r $req.FullName }
           pip install pyinstaller
-      - name: Organizar pacote e compilar
+      - name: Reconstruir subpastas do pacote e compilar
         run: |
           $ErrorActionPreference = "Stop"
           $coreFile = Get-ChildItem -Recurse -Filter "VozInCore.py" | Select-Object -First 1
           $pontoFile = Get-ChildItem -Recurse -Filter "VozInPonto.py" | Select-Object -First 1
           
-          if (-not $coreFile -or -not $pontoFile) {
-            Write-Error "Arquivos VozInCore.py ou VozInPonto.py nao encontrados!"
-          }
-          
           $srcDir = $coreFile.DirectoryName
           Set-Location $srcDir
+
+          # Script Python para mapear subpacotes (ex: vozin.network) e organizar os arquivos
+          python -c "
+          import os, re, shutil
+          os.makedirs('vozin', exist_ok=True)
+          open('vozin/__init__.py', 'a').close()
           
-          # Garante que a pasta de pacote 'vozin' exista com os sub-modulos
-          if (-not (Test-Path "vozin")) {
-            New-Item -ItemType Directory -Force -Path "vozin"
-            Get-ChildItem -Filter "*.py" | Where-Object { $_.Name -notin @("VozInCore.py", "VozInPonto.py") } | Copy-Item -Destination "vozin\"
-          }
-          if (-not (Test-Path "vozin\__init__.py")) {
-            New-Item -ItemType File -Force -Path "vozin\__init__.py"
-          }
+          py_files = [f for f in os.listdir('.') if f.endswith('.py') and f not in ('VozInCore.py', 'VozInPonto.py')]
+          pkg_map = {}
           
+          for f in os.listdir('.'):
+              if f.endswith('.py'):
+                  txt = open(f, encoding='utf-8', errors='ignore').read()
+                  for m in re.finditer(r'(?:from|import)\s+vozin\.([a-zA-Z0-9_]+)(?:\.([a-zA-Z0-9_]+))?', txt):
+                      sub, mod = m.group(1), m.group(2)
+                      if mod:
+                          pkg_map[mod + '.py'] = sub
+          
+          for f in py_files:
+              sub = pkg_map.get(f)
+              if sub:
+                  dest_dir = os.path.join('vozin', sub)
+                  os.makedirs(dest_dir, exist_ok=True)
+                  open(os.path.join(dest_dir, '__init__.py'), 'a').close()
+                  shutil.copy2(f, os.path.join(dest_dir, f))
+              else:
+                  shutil.copy2(f, os.path.join('vozin', f))
+          "
+
           pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInCore $coreFile.Name
           pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInPonto $pontoFile.Name
           
