@@ -1,0 +1,21 @@
+name: Gerar Executaveis VozIn
+on: [workflow_dispatch]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instalar e Compilar
+        run: |
+          cd VozIn_Portable
+          pip install -r requirements.txt pyinstaller
+          .\build_portable.bat pyinstaller
+      - name: Salvar ZIP para Download
+        uses: actions/upload-artifact@v4
+        with:
+          name: VozIn_Portable_Windows
+          path: VozIn_Portable/dist_portable/VozIn_Portable/
