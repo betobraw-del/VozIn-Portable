@@ -15,18 +15,27 @@ jobs:
           $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
           if ($req) { pip install -r $req.FullName }
           pip install pyinstaller
-      - name: Localizar fontes e compilar
+      - name: Organizar pacote e compilar
         run: |
           $ErrorActionPreference = "Stop"
           $coreFile = Get-ChildItem -Recurse -Filter "VozInCore.py" | Select-Object -First 1
           $pontoFile = Get-ChildItem -Recurse -Filter "VozInPonto.py" | Select-Object -First 1
           
           if (-not $coreFile -or -not $pontoFile) {
-            Write-Error "Arquivos VozInCore.py ou VozInPonto.py nao encontrados no repositorio!"
+            Write-Error "Arquivos VozInCore.py ou VozInPonto.py nao encontrados!"
           }
           
           $srcDir = $coreFile.DirectoryName
           Set-Location $srcDir
+          
+          # Garante que a pasta de pacote 'vozin' exista com os sub-modulos
+          if (-not (Test-Path "vozin")) {
+            New-Item -ItemType Directory -Force -Path "vozin"
+            Get-ChildItem -Filter "*.py" | Where-Object { $_.Name -notin @("VozInCore.py", "VozInPonto.py") } | Copy-Item -Destination "vozin\"
+          }
+          if (-not (Test-Path "vozin\__init__.py")) {
+            New-Item -ItemType File -Force -Path "vozin\__init__.py"
+          }
           
           pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInCore $coreFile.Name
           pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInPonto $pontoFile.Name
