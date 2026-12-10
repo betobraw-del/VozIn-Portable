@@ -11,11 +11,26 @@ jobs:
           python-version: '3.11'
       - name: Instalar bibliotecas
         run: |
-          pip install -r requirements.txt pyinstaller
-      - name: Compilar VozInCore e VozInPonto
+          $ErrorActionPreference = "Stop"
+          $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
+          if ($req) { pip install -r $req.FullName }
+          pip install pyinstaller
+      - name: Localizar fontes e compilar
         run: |
-          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInCore VozInCore.py
-          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInPonto VozInPonto.py
+          $ErrorActionPreference = "Stop"
+          $coreFile = Get-ChildItem -Recurse -Filter "VozInCore.py" | Select-Object -First 1
+          $pontoFile = Get-ChildItem -Recurse -Filter "VozInPonto.py" | Select-Object -First 1
+          
+          if (-not $coreFile -or -not $pontoFile) {
+            Write-Error "Arquivos VozInCore.py ou VozInPonto.py nao encontrados no repositorio!"
+          }
+          
+          $srcDir = $coreFile.DirectoryName
+          Set-Location $srcDir
+          
+          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInCore $coreFile.Name
+          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" --name VozInPonto $pontoFile.Name
+          
           New-Item -ItemType Directory -Force -Path "dist_final\VozIn_Portable"
           Copy-Item -Path "dist\VozInCore\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
           Copy-Item -Path "dist\VozInPonto\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
@@ -25,4 +40,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VozIn_Portable_Windows
-          path: dist_final/VozIn_Portable/
+          path: "**/dist_final/VozIn_Portable/"
