@@ -1,0 +1,33 @@
+{
+  "channel": 1,
+  "station_name": "Bancada 01",
+  "hotkey": "page_down",
+  "discovery_port": 5000,
+  "fixed_server_ip": "",
+  "coin": {
+    "x": 120,
+    "y": 120,
+    "size": 88,
+    "icon_on": "assets/mic_on.png",
+    "icon_off": "assets/mic_off.png"
+  },
+  "video": {
+    "source_type": "webcam",
+    "camera_index": 0,
+    "capture_width": 960,
+    "capture_height": 540,
+    "warm_fps": 6,
+    "warm_jpeg_quality": 45,
+    "live_fps": 25,
+    "live_jpeg_quality": 72
+  },
+  "audio": {
+    "share_pc_audio": false
+  },
+  "mini_window": {
+    "x": 40,
+    "y": 60,
+    "width": 360,
+    "height": 204
+  }
+}

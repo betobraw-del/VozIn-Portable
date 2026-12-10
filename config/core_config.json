@@ -1,0 +1,252 @@
+{
+  "role": "Principal",
+  "active_scene": "Pleno",
+  "mode": "AUTO",
+  "local_camera_index": 0,
+  "output_width": 1280,
+  "output_height": 720,
+  "output_fps": 25,
+  "xr16": {
+    "host": "",
+    "port": 10024,
+    "num_channels": 11,
+    "keepalive_sec": 6.0,
+    "vu_threshold": 0.14,
+    "meet_return_channel": 12
+  },
+  "network": {
+    "discovery_port": 5000,
+    "control_port": 5001,
+    "failover_port": 5002,
+    "failover_peer_ip": "255.255.255.255",
+    "failover_timeout_sec": 2.0,
+    "video_ingest_port": 5003,
+    "video_return_port": 5004,
+    "audio_loopback_port": 5005
+  },
+  "outputs": {
+    "virtual_cam_enabled": false,
+    "mjpeg_enabled": true,
+    "mjpeg_port": 8080,
+    "rtsp_enabled": false,
+    "rtsp_url": "rtsp://127.0.0.1:8554/vozin",
+    "ndi_enabled": false,
+    "ndi_name": "VozInCore Broadcast (TCE-PE)"
+  },
+  "sgs_api": {
+    "base_url": "https://sistemasdesenv.tce.pe/meutceservice",
+    "auto_poll": false,
+    "poll_interval_sec": 15,
+    "auto_publish_cg2": true,
+    "max_chars_per_line": 85
+  },
+  "timer": {
+    "limit_minutes": 5,
+    "limit_seconds": 0
+  },
+  "ptz": {
+    "pan": 0.0,
+    "tilt": 0.0,
+    "zoom": 1.0,
+    "brightness": 0,
+    "contrast": 0,
+    "saturation": 0,
+    "temperature": 0,
+    "gamma": 1.0
+  },
+  "channels": [
+    {"channel": 1, "name": "Presidência", "subtitle": "Conselheiro Presidente • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 2, "name": "Conselheiro 02", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 3, "name": "Conselheiro 03", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 4, "name": "Conselheiro 04", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 5, "name": "Conselheiro 05", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 6, "name": "Conselheiro 06", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 7, "name": "Conselheiro 07", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 8, "name": "Ministério Público de Contas", "subtitle": "Procurador-Geral • MPCO", "cg1_custom_text": ""},
+    {"channel": 9, "name": "Secretaria das Sessões", "subtitle": "Secretário(a) • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 10, "name": "Sustentação Oral 01", "subtitle": "Tribuna • TCE-PE", "cg1_custom_text": ""},
+    {"channel": 11, "name": "Sustentação Oral 02", "subtitle": "Tribuna • TCE-PE", "cg1_custom_text": ""}
+  ],
+  "scenes": {
+    "1ª Câmara": {
+      "colegiado": "1ª Câmara",
+      "layers": {
+        "cg1": {
+          "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
+          "x": 80, "y": 770, "width": 920, "height": 128,
+          "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
+          "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#0F172A", "bg_opacity": 230,
+          "image_path": "assets/cg1_bar.png", "sequence_fps": 25
+        },
+        "cg2": {
+          "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
+          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#111827", "bg_opacity": 230,
+          "image_path": "assets/cg2_bar.png", "sequence_fps": 25
+        },
+        "selo": {
+          "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 44, "y": 36, "width": 320, "height": 100,
+          "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
+          "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
+        },
+        "relogio": {
+          "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#0D1321", "bg_opacity": 210,
+          "image_path": "", "sequence_fps": 25
+        },
+        "cronometro": {
+          "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
+          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#111827", "bg_opacity": 225,
+          "image_path": "", "sequence_fps": 25
+        }
+      }
+    },
+    "2ª Câmara": {
+      "colegiado": "2ª Câmara",
+      "layers": {
+        "cg1": {
+          "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
+          "x": 80, "y": 770, "width": 920, "height": 128,
+          "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
+          "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#0F172A", "bg_opacity": 230,
+          "image_path": "assets/cg1_bar.png", "sequence_fps": 25
+        },
+        "cg2": {
+          "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
+          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#111827", "bg_opacity": 230,
+          "image_path": "assets/cg2_bar.png", "sequence_fps": 25
+        },
+        "selo": {
+          "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 44, "y": 36, "width": 320, "height": 100,
+          "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
+          "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
+        },
+        "relogio": {
+          "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#0D1321", "bg_opacity": 210,
+          "image_path": "", "sequence_fps": 25
+        },
+        "cronometro": {
+          "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
+          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#111827", "bg_opacity": 225,
+          "image_path": "", "sequence_fps": 25
+        }
+      }
+    },
+    "Pleno": {
+      "colegiado": "Pleno",
+      "layers": {
+        "cg1": {
+          "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
+          "x": 80, "y": 770, "width": 920, "height": 128,
+          "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
+          "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#0F172A", "bg_opacity": 230,
+          "image_path": "assets/cg1_bar.png", "sequence_fps": 25
+        },
+        "cg2": {
+          "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
+          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
+          "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
+          "bold": false, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#111827", "bg_opacity": 230,
+          "image_path": "assets/cg2_bar.png", "sequence_fps": 25
+        },
+        "selo": {
+          "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 44, "y": 36, "width": 320, "height": 100,
+          "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
+          "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
+          "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "left", "align_v": "middle",
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
+        },
+        "relogio": {
+          "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
+          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#0D1321", "bg_opacity": 210,
+          "image_path": "", "sequence_fps": 25
+        },
+        "cronometro": {
+          "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
+          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
+          "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
+          "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",
+          "bold": true, "italic": false, "strikethrough": false,
+          "align_h": "center", "align_v": "middle",
+          "bg_mode": "solid", "bg_color": "#111827", "bg_opacity": 225,
+          "image_path": "", "sequence_fps": 25
+        }
+      }
+    }
+  }
+}
