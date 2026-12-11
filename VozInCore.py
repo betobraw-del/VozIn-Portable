@@ -1572,7 +1572,8 @@ class PlenarioTVCoreWindow(QMainWindow):
         xr_cfg = self.config.get("xr16", {})
         net_cfg = self.config.get("network", {})
 
-        # 1) Captura da Câmera Local do Servidor via PySide6.QtMultimedia nativo (QCamera + QVideoSink)
+        # 1) Captura da Câmera Local do Servidor via PySide6.QtMultimedia nativo
+        #    (instanciada e iniciada ESTRITAMENTE na GUI Thread do Qt com parent=self)
         self.local_capturer = LocalVideoCapturer(
             source_type="webcam",
             camera_name=str(self.config.get("local_camera_name", "")),
@@ -1581,8 +1582,11 @@ class PlenarioTVCoreWindow(QMainWindow):
             fps=self.out_fps,
             on_qimage=self._on_local_camera_qimage,
             on_frame=self._on_local_camera_frame,
+            on_status=self._on_local_camera_status,
+            parent=self,
         )
-        self.local_capturer.start()
+        # Inicia na GUI Thread assim que o loop de eventos Qt estiver ativo
+        QTimer.singleShot(0, self.local_capturer.start)
 
         # 2) Cliente OSC Behringer XR16 (porta UDP 10024)
         self.xr16 = XR16Client(
@@ -1628,6 +1632,10 @@ class PlenarioTVCoreWindow(QMainWindow):
     # -------------------------------------------------------------------------
     # Callbacks de Vídeo & Renderização do Programa (25–30 FPS)
     # -------------------------------------------------------------------------
+
+    def _on_local_camera_status(self, msg: str) -> None:
+        if msg:
+            self.signals.status_toast.emit(f"📷 {msg}")
 
     def _on_local_camera_qimage(self, qimg: QImage) -> None:
         with self._frame_lock:

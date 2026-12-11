@@ -553,7 +553,8 @@ class ReturnVideoCanvas(QWidget):
         pip_y = max(dy + 8, dy + dh - pip_h - 14)
         self.pip_frame.setGeometry(pip_x, pip_y, pip_w, pip_h)
         self.lbl_pip.setGeometry(2, 2, max(196, pip_w - 4), max(110, pip_h - 4))
-        self.lbl_pip_status.setGeometry(6, max(24, (pip_h - 52) // 2), max(184, pip_w - 12), 52)
+        status_h = max(48, min(pip_h - 26, 80))
+        self.lbl_pip_status.setGeometry(4, max(24, (pip_h - status_h) // 2 + 4), max(188, pip_w - 8), status_h)
         self.lbl_pip_badge.move(6, 6)
         self.pip_frame.raise_()
         self.lbl_pip_status.raise_()
@@ -813,6 +814,7 @@ class PlenarioTVClienteController(QMainWindow):
         )
         self.net_client.start()
 
+        # Captura local nativa PySide6.QtMultimedia (instanciada e iniciada ESTRITAMENTE na GUI Thread)
         self.capturer = LocalVideoCapturer(
             source_type=str(vid_cfg.get("source_type", "webcam")),
             camera_name=str(vid_cfg.get("camera_name", "")),
@@ -820,8 +822,11 @@ class PlenarioTVClienteController(QMainWindow):
             height=int(vid_cfg.get("capture_height", 720)),
             fps=int(vid_cfg.get("live_fps", 25)),
             on_qimage=self._on_local_captured_qimage,
+            on_status=lambda msg: self.signals.pip_status_changed.emit(msg),
+            parent=self,
         )
-        self.capturer.start()
+        # Inicia na GUI Thread assim que o loop de eventos Qt estiver ativo
+        QTimer.singleShot(0, self.capturer.start)
 
         self.audio_loopback = WasapiLoopbackCapturer(
             on_pcm_chunk=self.net_client.send_loopback_audio,
