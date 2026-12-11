@@ -382,77 +382,125 @@ def _frame_brightness_mean(frame) -> float:
         return 0.0
 
 
-def open_dshow_capture(
+def _format_shape(frame) -> str:
+    if frame is None:
+        return "None"
+    try:
+        return str(tuple(int(x) for x in frame.shape)).replace(" ", "")
+    except Exception:
+        return "None"
+
+
+def open_camera_with_fallback(
     index: int,
-    width: int = 0,
-    height: int = 0,
+    width: int = 1280,
+    height: int = 720,
     fps: int = 25,
-    warmup_frames: int = 15,
-):
+    msmf_probe_reads: int = 20,
+) -> Tuple[Any, str]:
     """
-    Abre uma webcam com ``cv2.VideoCapture(idx, cv2.CAP_DSHOW)`` no Windows:
-    1. **NÃO** força ``CAP_PROP_FOURCC`` antes de testar a leitura.
-    2. Abre em resolução nativa padrão (``640x480`` se não forçada) e executa loop de
-       aquecimento descartando até **15 frames iniciais** ou frames com média de brilho
-       ``frame.mean() < 1.0`` (acordando Logitech Brio / HP HD Camera no DirectShow).
-    3. Somente se todos os 15 frames nativos falharem ou ficarem pretos, tenta MJPG como
-       recuperação secundária.
+    Abre a webcam no Windows com fallback automático de backend:
+    1. Tenta primeiro ``cv2.VideoCapture(idx, cv2.CAP_MSMF)`` (Media Foundation — resolve
+       quadros zerados na Logitech Brio e HP HD Camera) testando até ``20`` leituras.
+    2. Se não abrir ou retornar quadros pretos (``frame.mean() < 1.0``) nas primeiras 20
+       leituras, faz fallback para ``cv2.VideoCapture(idx, cv2.CAP_DSHOW)`` forçando
+       ``MJPG`` + ``1280x720``.
+
+    Retorna ``(cap, backend_name)``, onde ``backend_name`` é ``"MSMF"``, ``"DSHOW"``,
+    ``"DEFAULT"`` ou ``"NONE"``.
     """
+    import os
     import cv2  # type: ignore
 
     idx = int(index)
-    win = _is_windows()
+    target_fps = max(5, int(fps))
 
-    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if win else cv2.VideoCapture(idx)
-    if cap is None or not cap.isOpened():
+    if not _is_windows():
+        cap = cv2.VideoCapture(idx)
+        if cap is not None and cap.isOpened():
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            return cap, "DEFAULT"
         if cap is not None:
             cap.release()
-        return None
+        return None, "NONE"
 
-    # Mantém resolução nativa padrão (ou 640x480 seguro) SEM forçar CAP_PROP_FOURCC antes da leitura
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    if width > 0 and height > 0 and (width <= 640 and height <= 480):
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
+    # Evita congelamentos/quadros pretos em transformações de hardware do Media Foundation
+    os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
-    got_signal = False
-    warmup_count = max(1, int(warmup_frames))
-    for _ in range(warmup_count):
-        ok, frame = cap.read()
-        if ok and frame is not None and frame.size > 0 and _frame_brightness_mean(frame) >= 1.0:
-            got_signal = True
-            break
-        time.sleep(0.04)
+    # 1) Tentativa prioritária: Media Foundation (CAP_MSMF)
+    cap_msmf = None
+    try:
+        cap_msmf = cv2.VideoCapture(idx, cv2.CAP_MSMF)
+        if cap_msmf is not None and cap_msmf.isOpened():
+            cap_msmf.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            msmf_ok = False
+            for _ in range(max(1, int(msmf_probe_reads))):
+                ok, frame = cap_msmf.read()
+                if ok and frame is not None and frame.size > 0 and _frame_brightness_mean(frame) >= 1.0:
+                    msmf_ok = True
+                    break
+                time.sleep(0.03)
+            if msmf_ok:
+                logger.info(
+                    "Webcam %d aberta via CAP_MSMF (%.0fx%.0f).",
+                    idx,
+                    cap_msmf.get(cv2.CAP_PROP_FRAME_WIDTH),
+                    cap_msmf.get(cv2.CAP_PROP_FRAME_HEIGHT),
+                )
+                return cap_msmf, "MSMF"
+            logger.warning(
+                "Webcam %d em CAP_MSMF retornou quadros pretos nas primeiras %d leituras; fallback para CAP_DSHOW.",
+                idx,
+                msmf_probe_reads,
+            )
+            cap_msmf.release()
+            cap_msmf = None
+        elif cap_msmf is not None:
+            cap_msmf.release()
+            cap_msmf = None
+    except Exception as exc:
+        logger.debug("Falha ao abrir webcam %d via CAP_MSMF: %s", idx, exc)
+        if cap_msmf is not None:
+            try:
+                cap_msmf.release()
+            except Exception:
+                pass
 
-    used_mode = "NATIVO"
-
-    # Recuperação secundária: tenta MJPG APENAS se os 15 quadros nativos ficaram sem sinal/pretos
-    if not got_signal:
-        logger.warning(
-            "Webcam %d sem sinal nos %d frames iniciais nativos (mean < 1.0); tentando recuperação MJPG.",
+    # 2) Fallback: DirectShow (CAP_DSHOW) forçando MJPG + 1280x720
+    cap_dshow = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
+    if cap_dshow is not None and cap_dshow.isOpened():
+        cap_dshow.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap_dshow.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap_dshow.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap_dshow.set(cv2.CAP_PROP_FPS, target_fps)
+        cap_dshow.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        logger.info(
+            "Webcam %d aberta via fallback CAP_DSHOW MJPG (%.0fx%.0f).",
             idx,
-            warmup_count,
+            cap_dshow.get(cv2.CAP_PROP_FRAME_WIDTH),
+            cap_dshow.get(cv2.CAP_PROP_FRAME_HEIGHT),
         )
-        mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
-        cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, DEFAULT_CAPTURE_WIDTH)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, DEFAULT_CAPTURE_HEIGHT)
-        for _ in range(10):
-            ok, frame = cap.read()
-            if ok and frame is not None and frame.size > 0 and _frame_brightness_mean(frame) >= 1.0:
-                got_signal = True
-                used_mode = "MJPG"
-                break
-            time.sleep(0.04)
+        return cap_dshow, "DSHOW"
 
-    logger.info(
-        "Webcam %d aberta (backend=%s, %.0fx%.0f, modo=%s, sinal=%s).",
-        idx,
-        "CAP_DSHOW" if win else "DEFAULT",
-        cap.get(cv2.CAP_PROP_FRAME_WIDTH),
-        cap.get(cv2.CAP_PROP_FRAME_HEIGHT),
-        used_mode,
-        "OK" if got_signal else "SEM_SINAL",
+    if cap_dshow is not None:
+        cap_dshow.release()
+    return None, "NONE"
+
+
+def open_dshow_capture(
+    index: int,
+    width: int = 1280,
+    height: int = 720,
+    fps: int = 25,
+    warmup_frames: int = 20,
+):
+    """Wrapper compatível que delega para ``open_camera_with_fallback`` (MSMF -> DSHOW MJPG)."""
+    cap, _backend = open_camera_with_fallback(
+        index=index,
+        width=width,
+        height=height,
+        fps=fps,
+        msmf_probe_reads=warmup_frames,
     )
     return cap
 
@@ -463,6 +511,8 @@ def open_dshow_capture(
 
 class _SharedCameraStream:
     """Mantém exatamente UMA instância ``cv2.VideoCapture`` para um índice de webcam."""
+
+    WARMUP_SECONDS = 2.0
 
     def __init__(
         self,
@@ -482,6 +532,7 @@ class _SharedCameraStream:
         self._paused = False
         self._latest_frame = None
         self._diagnostic_msg: str = ""
+        self._backend_name: str = "NONE"
         self._thread: Optional[threading.Thread] = None
 
     def add_subscriber(self, sub_id: int, callback: Callable[[Any], None]) -> None:
@@ -534,7 +585,9 @@ class _SharedCameraStream:
             return
 
         cap = None
-        consecutive_failures = 0
+        backend_name = "NONE"
+        opened_at = 0.0
+        consecutive_ret_false = 0
         interval = 1.0 / float(self.fps)
 
         try:
@@ -552,18 +605,22 @@ class _SharedCameraStream:
                     if cap is not None:
                         cap.release()
                         cap = None
+                        backend_name = "NONE"
                     time.sleep(0.25)
                     continue
 
                 if cap is None:
-                    cap = open_dshow_capture(
+                    cap, backend_name = open_camera_with_fallback(
                         self.camera_index,
                         width=self.width,
                         height=self.height,
                         fps=self.fps,
-                        warmup_frames=15,
+                        msmf_probe_reads=20,
                     )
-                    consecutive_failures = 0
+                    opened_at = time.monotonic()
+                    consecutive_ret_false = 0
+                    with self._lock:
+                        self._backend_name = backend_name
 
                 frame_rgb = None
                 diag_msg = ""
@@ -571,35 +628,54 @@ class _SharedCameraStream:
                 if cap is not None:
                     ok, raw = cap.read()
                     mean_val = _frame_brightness_mean(raw) if ok else 0.0
+                    shape_str = _format_shape(raw)
+                    in_warmup = (time.monotonic() - opened_at) < self.WARMUP_SECONDS
+
                     if ok and raw is not None and raw.size > 0 and mean_val >= 1.0:
                         frame_rgb = bgr_to_contiguous_rgb(raw)
-                        consecutive_failures = 0
+                        consecutive_ret_false = 0
+                        diag_msg = ""
+                    elif in_warmup:
+                        # Durante os primeiros 2s (warm-up do sensor): descarta quadros escuros
+                        # mantendo o loop de leitura contínuo sem encerrar nem travar a captura
+                        consecutive_ret_false = 0 if ok else (consecutive_ret_false + 1)
                         diag_msg = ""
                     else:
-                        consecutive_failures += 1
-                        diag_msg = f"Sem sinal no índice {self.camera_index}"
-                        frame_rgb = make_placeholder_frame(
-                            self.width,
-                            self.height,
-                            title=diag_msg,
-                            subtitle="Verifique se outra aplicacao usa esta camera ou troque a fonte",
+                        # Após 2s sem sinal válido: mantém loop ativo e exibe diagnóstico detalhado
+                        diag_msg = (
+                            f"Sem sinal [{backend_name} idx={self.camera_index} "
+                            f"ret={bool(ok)} shape={shape_str} mean={mean_val:.1f}]"
                         )
-                        if consecutive_failures >= 30:
-                            logger.warning(
-                                "Webcam %d sem sinal (%d leituras consecutivas); reabrindo...",
-                                self.camera_index,
-                                consecutive_failures,
-                            )
-                            cap.release()
-                            cap = None
-                            consecutive_failures = 0
+                        frame_rgb = make_placeholder_frame(
+                            max(640, self.width),
+                            max(360, self.height),
+                            title=diag_msg,
+                        )
+                        if not ok:
+                            consecutive_ret_false += 1
+                            if consecutive_ret_false >= 75:
+                                logger.warning(
+                                    "Webcam %d (%s) retornou ret=False por %d leituras; tentando reabrir...",
+                                    self.camera_index,
+                                    backend_name,
+                                    consecutive_ret_false,
+                                )
+                                cap.release()
+                                cap = None
+                                backend_name = "NONE"
+                                consecutive_ret_false = 0
+                        else:
+                            # ret=True mas mean < 1.0: NÃO fecha nem trava a captura; segue lendo
+                            consecutive_ret_false = 0
                 else:
-                    diag_msg = f"Sem sinal no índice {self.camera_index}"
+                    diag_msg = (
+                        f"Sem sinal [{backend_name} idx={self.camera_index} "
+                        f"ret=False shape=None mean=0.0]"
+                    )
                     frame_rgb = make_placeholder_frame(
-                        self.width,
-                        self.height,
+                        max(640, self.width),
+                        max(360, self.height),
                         title=diag_msg,
-                        subtitle="Dispositivo indisponivel ou ocupado",
                     )
 
                 with self._lock:
