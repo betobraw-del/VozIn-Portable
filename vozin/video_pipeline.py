@@ -70,9 +70,48 @@ class PTZImageSettings:
 _GAMMA_LUT_CACHE: Dict[int, Any] = {}
 
 
-def apply_ptz_and_color(frame_bgr, settings: PTZImageSettings, out_size: Tuple[int, int] = (1280, 720)):
+def bgr_to_contiguous_rgb(frame):
     """
-    Aplica Zoom/Pan/Tilt digital e cadeia de cor otimizada em OpenCV/NumPy:
+    Converte qualquer quadro OpenCV (BGR, BGRA ou Grayscale) em array RGB ``uint8``
+    contíguo em memória: ``np.ascontiguousarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))``.
+    """
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    if frame is None:
+        return None
+    if frame.dtype != np.uint8:
+        frame = np.clip(frame, 0, 255).astype(np.uint8)
+    if frame.ndim == 2:
+        rgb = cv2.cvtColor(frame, cv2.COLOR_GRAY2RGB)
+    elif frame.shape[2] == 4:
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGRA2RGB)
+    else:
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    return np.ascontiguousarray(rgb)
+
+
+def rgb_frame_to_qimage(frame_rgb):
+    """
+    Converte quadro RGB contíguo (H, W, 3) em ``QImage`` independente de buffer via ``.copy()``.
+    O ``.copy()`` é obrigatório para impedir que o GC do Python libere o buffer antes do paint.
+    """
+    import numpy as np  # type: ignore
+    from PySide6.QtGui import QImage
+
+    frame = np.ascontiguousarray(frame_rgb, dtype=np.uint8)
+    h, w = frame.shape[:2]
+    bytes_per_line = w * 3
+    try:
+        return QImage(frame.data, w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
+    except TypeError:
+        # Compatibilidade com builds PySide6 + NumPy 2.x que exigem buffer 1D/bytes
+        return QImage(frame.tobytes(), w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
+
+
+def apply_ptz_and_color(frame_rgb, settings: PTZImageSettings, out_size: Tuple[int, int] = (1280, 720)):
+    """
+    Aplica Zoom/Pan/Tilt digital e cadeia de cor otimizada em OpenCV/NumPy (entrada e saída RGB contígua):
     1. Zoom + Pan/Tilt digital
     2. Brilho
     3. Contraste
@@ -83,11 +122,11 @@ def apply_ptz_and_color(frame_bgr, settings: PTZImageSettings, out_size: Tuple[i
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 
-    if frame_bgr is None:
+    if frame_rgb is None:
         return None
 
-    h, w = frame_bgr.shape[:2]
-    img = frame_bgr
+    h, w = frame_rgb.shape[:2]
+    img = frame_rgb
 
     # 1) Digital PTZ (Zoom + Pan/Tilt)
     zoom = max(1.0, min(4.0, float(settings.zoom)))
@@ -112,21 +151,21 @@ def apply_ptz_and_color(frame_bgr, settings: PTZImageSettings, out_size: Tuple[i
         beta = float(settings.brightness) * 1.28 + 128.0 * (1.0 - alpha)
         img = cv2.convertScaleAbs(img, alpha=max(0.05, alpha), beta=beta)
 
-    # 4) Cor (Saturação)
+    # 4) Cor (Saturação) — espaço RGB
     if settings.saturation != 0:
-        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
+        hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV).astype(np.float32)
         sat_scale = max(0.0, 1.0 + settings.saturation / 100.0)
         hsv[:, :, 1] = np.clip(hsv[:, :, 1] * sat_scale, 0, 255)
-        img = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+        img = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
-    # 5) Temperatura de Cor (BGR: azul = canal 0, vermelho = canal 2)
+    # 5) Temperatura de Cor (RGB: vermelho = canal 0, azul = canal 2)
     if settings.temperature != 0:
         temp = settings.temperature / 100.0
-        b_gain = max(0.4, min(1.6, 1.0 - 0.28 * temp))
         r_gain = max(0.4, min(1.6, 1.0 + 0.28 * temp))
+        b_gain = max(0.4, min(1.6, 1.0 - 0.28 * temp))
         f = img.astype(np.float32)
-        f[:, :, 0] *= b_gain
-        f[:, :, 2] *= r_gain
+        f[:, :, 0] *= r_gain
+        f[:, :, 2] *= b_gain
         img = np.clip(f, 0, 255).astype(np.uint8)
 
     # 6) Gama (LUT rápida)
@@ -140,28 +179,28 @@ def apply_ptz_and_color(frame_bgr, settings: PTZImageSettings, out_size: Tuple[i
             _GAMMA_LUT_CACHE[key] = lut
         img = cv2.LUT(img, lut)
 
-    return img
+    return np.ascontiguousarray(img)
 
 
 def make_placeholder_frame(width: int = 1280, height: int = 720, title: str = "VOZIN • SEM SINAL DE CÂMERA"):
-    """Gera quadro elegante de standby quando não há webcam física conectada."""
+    """Gera quadro elegante de standby em RGB contíguo quando não há webcam física conectada."""
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 
     frame = np.zeros((height, width, 3), dtype=np.uint8)
-    frame[:, :] = (24, 18, 15)  # BGR escuro broadcast
-    cv2.rectangle(frame, (40, 40), (width - 40, height - 40), (58, 44, 38), 2)
+    frame[:, :] = (15, 18, 24)  # RGB escuro broadcast
+    cv2.rectangle(frame, (40, 40), (width - 40, height - 40), (38, 44, 58), 2)
     cv2.putText(
         frame,
         title,
-        (width // 2 - 280, height // 2),
+        (max(50, width // 2 - 280), height // 2),
         cv2.FONT_HERSHEY_SIMPLEX,
         1.0,
-        (232, 168, 0),
+        (0, 168, 232),
         2,
         cv2.LINE_AA,
     )
-    return frame
+    return np.ascontiguousarray(frame)
 
 
 DEFAULT_CAPTURE_WIDTH = 1280
@@ -175,6 +214,16 @@ def _is_windows() -> bool:
     return sys.platform == "win32" or os.name == "nt"
 
 
+def _has_non_black_signal(cap, attempts: int = 4) -> bool:
+    """Lê até ``attempts`` quadros verificando se há imagem real (não totalmente preta)."""
+    for _ in range(max(1, attempts)):
+        ok, frame = cap.read()
+        if ok and frame is not None and frame.size > 0 and int(frame.max()) > 0:
+            return True
+        time.sleep(0.04)
+    return False
+
+
 def open_dshow_capture(
     index: int,
     width: int = DEFAULT_CAPTURE_WIDTH,
@@ -183,48 +232,72 @@ def open_dshow_capture(
     warmup_frames: int = 3,
 ):
     """
-    Abre uma webcam garantindo no Windows o backend DirectShow (``cv2.CAP_DSHOW``)
-    e aplicando explicitamente ``1280x720`` + ``MJPG`` logo após abrir para destravar
-    webcams USB UVC e evitar quadros pretos.
+    Abre uma webcam garantindo no Windows o backend DirectShow (``cv2.CAP_DSHOW``):
+    1. Lê o primeiro frame ANTES de forçar ``CAP_PROP_FOURCC`` (evita travar filtro DirectShow
+       de webcams Logitech com LED aceso e imagem preta).
+    2. Configura ``1280x720`` e aplica ``MJPG`` verificando se os quadros permanecem não-pretos;
+       se algum driver UVC retornar imagem preta após forçar MJPG, reabre automaticamente no
+       formato nativo DirectShow em ``1280x720``.
     """
     import cv2  # type: ignore
 
     idx = int(index)
-    if _is_windows():
-        cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
-    else:
-        cap = cv2.VideoCapture(idx)
-
-    if cap is None or not cap.isOpened():
-        if cap is not None:
-            cap.release()
-        return None
-
-    mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+    win = _is_windows()
     target_w = int(width) if width > 0 else DEFAULT_CAPTURE_WIDTH
     target_h = int(height) if height > 0 else DEFAULT_CAPTURE_HEIGHT
+    target_fps = max(5, int(fps))
 
-    # Configura MJPG + 1280x720 (e reafirma MJPG após negociar resolução no DirectShow)
-    cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
+    def _raw_open():
+        c = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if win else cv2.VideoCapture(idx)
+        if c is None or not c.isOpened():
+            if c is not None:
+                c.release()
+            return None
+        return c
+
+    cap = _raw_open()
+    if cap is None:
+        return None
+
+    # Passo 1: Lê frame inicial ANTES de forçar FOURCC para inicializar o grafo DirectShow
+    cap.read()
+
+    # Passo 2: Define resolução 1280x720 e FPS
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
-    cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
-    cap.set(cv2.CAP_PROP_FPS, max(5, int(fps)))
+    cap.set(cv2.CAP_PROP_FPS, target_fps)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
-    # Descarta alguns quadros iniciais de aquecimento do sensor/DirectShow
-    for _ in range(max(0, int(warmup_frames))):
-        ok, frame = cap.read()
-        if ok and frame is not None and frame.size > 0 and int(frame.max()) > 0:
-            break
-        time.sleep(0.03)
+    # Passo 3: Tenta MJPG após a primeira leitura e valida se há sinal não-preto
+    mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+    cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
+    used_mode = "MJPG"
+
+    if not _has_non_black_signal(cap, attempts=max(3, int(warmup_frames))):
+        # Fallback seguro para drivers Logitech que devolvem quadro preto ao trocar FOURCC
+        logger.warning(
+            "Webcam %d retornou quadro preto após forçar MJPG; reabrindo em formato nativo DirectShow.",
+            idx,
+        )
+        cap.release()
+        cap = _raw_open()
+        if cap is None:
+            return None
+        cap.read()
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
+        cap.set(cv2.CAP_PROP_FPS, target_fps)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        _has_non_black_signal(cap, attempts=max(3, int(warmup_frames)))
+        used_mode = "NATIVO"
 
     logger.info(
-        "Webcam %d aberta (backend=%s, %.0fx%.0f, MJPG).",
+        "Webcam %d aberta (backend=%s, %.0fx%.0f, modo=%s).",
         idx,
-        "CAP_DSHOW" if _is_windows() else "DEFAULT",
+        "CAP_DSHOW" if win else "DEFAULT",
         cap.get(cv2.CAP_PROP_FRAME_WIDTH),
         cap.get(cv2.CAP_PROP_FRAME_HEIGHT),
+        used_mode,
     )
     return cap
 
@@ -331,11 +404,11 @@ class _SharedCameraStream:
                     )
                     consecutive_failures = 0
 
-                frame = None
+                frame_rgb = None
                 if cap is not None:
-                    ok, f = cap.read()
-                    if ok and f is not None and f.size > 0:
-                        frame = f
+                    ok, raw = cap.read()
+                    if ok and raw is not None and raw.size > 0:
+                        frame_rgb = bgr_to_contiguous_rgb(raw)
                         consecutive_failures = 0
                     else:
                         consecutive_failures += 1
@@ -349,19 +422,19 @@ class _SharedCameraStream:
                             cap = None
                             consecutive_failures = 0
 
-                if frame is None and cap is None:
-                    frame = make_placeholder_frame(
+                if frame_rgb is None and cap is None:
+                    frame_rgb = make_placeholder_frame(
                         self.width, self.height, f"WEBCAM {self.camera_index} INDISPONIVEL"
                     )
 
-                if frame is not None:
+                if frame_rgb is not None:
                     with self._lock:
-                        self._latest_frame = frame
+                        self._latest_frame = frame_rgb
                     for cb in subs:
                         try:
-                            cb(frame)
-                        except Exception:
-                            pass
+                            cb(frame_rgb)
+                        except Exception as exc:
+                            logger.debug("Erro no callback de quadro da webcam %d: %s", self.camera_index, exc)
 
                 dt = time.monotonic() - t0
                 if dt < interval:
@@ -644,8 +717,10 @@ class LocalVideoCapturer:
                         region = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
 
                     shot = np.array(sct.grab(region))
-                    frame = cv2.cvtColor(shot, cv2.COLOR_BGRA2BGR)
-                    frame = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
+                    frame = cv2.cvtColor(shot, cv2.COLOR_BGRA2RGB)
+                    frame = np.ascontiguousarray(
+                        cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
+                    )
                 except Exception as exc:
                     logger.debug("Erro na captura mss (%s): %s", src_type, exc)
                     frame = make_placeholder_frame(self.width, self.height, "CAPTURA DE TELA INDISPONIVEL")
@@ -656,8 +731,8 @@ class LocalVideoCapturer:
                     if cb:
                         try:
                             cb(frame)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Erro no callback de captura de tela: %s", exc)
 
                 dt = time.monotonic() - t0
                 if dt < interval:
