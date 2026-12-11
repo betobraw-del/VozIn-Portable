@@ -450,17 +450,17 @@ class ProgramMonitorWidget(QWidget):
             draw_guides=self.show_guides,
         )
 
-        # Aviso discreto centralizado caso ret==False ou frame.mean()==0
+        # Aviso discreto centralizado caso ret==False ou frame.mean()==0 após 2s
         diag = getattr(self, "_diagnostic_text", "")
         if diag:
-            diag_w = min(560, cw - 60)
-            diag_h = 46
+            diag_w = min(780, cw - 40)
+            diag_h = 50
             diag_rect = QRectF((cw - diag_w) / 2.0, (ch - diag_h) / 2.0, diag_w, diag_h)
             p.setPen(QPen(QColor("#F59E0B"), 1.5))
             p.setBrush(QColor(15, 20, 30, 215))
             p.drawRoundedRect(diag_rect, 8, 8)
             p.setPen(QColor("#FBBF24"))
-            p.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+            p.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
             p.drawText(diag_rect, Qt.AlignmentFlag.AlignCenter, diag)
 
         # Etiqueta discreta da fonte ativa no canto inferior esquerdo

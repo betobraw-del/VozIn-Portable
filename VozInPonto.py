@@ -533,7 +533,7 @@ class ReturnVideoCanvas(QWidget):
         self.lbl_pip_status.setWordWrap(True)
         self.lbl_pip_status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.lbl_pip_status.setStyleSheet(
-            "background-color:rgba(15,20,30,185); color:#FBBF24; font-size:10px; font-weight:700; border:none; padding:4px;"
+            "background-color:rgba(15,20,30,205); color:#FBBF24; font-size:9px; font-weight:700; border:none; padding:4px;"
         )
         self.lbl_pip_status.setVisible(False)
         self._layout_children()
@@ -560,7 +560,7 @@ class ReturnVideoCanvas(QWidget):
         pip_y = max(dy + 8, dy + dh - pip_h - 14)
         self.pip_frame.setGeometry(pip_x, pip_y, pip_w, pip_h)
         self.lbl_pip.setGeometry(2, 2, max(196, pip_w - 4), max(110, pip_h - 4))
-        self.lbl_pip_status.setGeometry(8, max(26, (pip_h - 34) // 2), max(180, pip_w - 16), 34)
+        self.lbl_pip_status.setGeometry(6, max(24, (pip_h - 52) // 2), max(184, pip_w - 12), 52)
         self.lbl_pip_badge.move(6, 6)
         self.pip_frame.raise_()
         self.lbl_pip_status.raise_()
