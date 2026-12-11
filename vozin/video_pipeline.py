@@ -352,15 +352,422 @@ def find_qt_camera_device(camera_description: str = ""):
         return None
 
 
+def _is_qt_main_thread() -> bool:
+    """Retorna True se o código atual está executando na thread principal (GUI Thread) do Qt."""
+    try:
+        from PySide6.QtCore import QCoreApplication, QThread
+
+        app = QCoreApplication.instance()
+        if app is None:
+            return True
+        return QThread.currentThread() == app.thread()
+    except Exception:
+        return True
+
+
+def _format_pixel_name(pfmt: Any) -> str:
+    """Normaliza o nome de ``QVideoFrameFormat.PixelFormat`` para diagnóstico e matching."""
+    if pfmt is None:
+        return "Format_Invalid"
+    name = getattr(pfmt, "name", None)
+    if name:
+        return str(name)
+    text = str(pfmt)
+    if "." in text:
+        return text.rsplit(".", 1)[-1]
+    return text
+
+
+def _camera_format_summary(cam_fmt: Any) -> str:
+    """Resumo legível de um ``QCameraFormat`` (ex.: ``1280x720 Format_NV12 @30fps``)."""
+    if cam_fmt is None:
+        return "sem formato"
+    try:
+        res = cam_fmt.resolution()
+        w, h = int(res.width()), int(res.height())
+    except Exception:
+        w, h = 0, 0
+    pfmt = _format_pixel_name(cam_fmt.pixelFormat()) if hasattr(cam_fmt, "pixelFormat") else "?"
+    try:
+        fps = float(cam_fmt.maxFrameRate())
+    except Exception:
+        fps = 0.0
+    if fps > 0:
+        return f"{w}x{h} {pfmt} @{fps:.0f}fps"
+    return f"{w}x{h} {pfmt}"
+
+
+_PREFERRED_PIXEL_FORMAT_RANK: Dict[str, int] = {
+    "Format_NV12": 0,
+    "Format_YUYV": 1,
+    "Format_BGRA8888": 2,
+    "Format_BGRX8888": 2,
+    "Format_ARGB8888": 2,
+    "Format_XRGB8888": 2,
+    "Format_RGBA8888": 2,
+    "Format_RGBX8888": 2,
+    "Format_Jpeg": 3,
+    "Format_UYVY": 4,
+    "Format_NV21": 5,
+    "Format_YUV420P": 6,
+    "Format_YV12": 6,
+    "Format_ABGR8888": 7,
+    "Format_XBGR8888": 7,
+}
+
+_AVOID_PIXEL_FORMATS = {"Format_Invalid", "Format_Y8", "Format_Y16", "Format_P010", "Format_P016"}
+
+
+def select_camera_format(
+    device: Any,
+    preferred_resolutions: Tuple[Tuple[int, int], ...] = ((1280, 720), (640, 480)),
+) -> Any:
+    """
+    Percorre ``device.videoFormats()`` e seleciona explicitamente um ``QCameraFormat`` válido
+    (priorizando 1280x720 e 640x480 como fallback, com pixel format compatível com WMF/OpenCV
+    e taxa próxima a 30 fps) antes de chamar ``camera.start()``.
+    """
+    if device is None or not hasattr(device, "videoFormats"):
+        return None
+
+    try:
+        formats = list(device.videoFormats())
+    except Exception as exc:
+        logger.warning("Erro ao consultar device.videoFormats(): %s", exc)
+        return None
+
+    if not formats:
+        return None
+
+    candidates: List[Tuple[Tuple[int, int, int, float, int], Any]] = []
+    for idx, fmt in enumerate(formats):
+        try:
+            res = fmt.resolution()
+            w, h = int(res.width()), int(res.height())
+            if w <= 0 or h <= 0:
+                continue
+            pfmt_name = _format_pixel_name(fmt.pixelFormat())
+            if pfmt_name == "Format_Invalid":
+                continue
+            max_fps = float(fmt.maxFrameRate()) if hasattr(fmt, "maxFrameRate") else 30.0
+        except Exception:
+            continue
+
+        # Prioridade de resolução: 0 = 1280x720, 1 = 640x480, 2 = 16:9 comum, 3 = demais
+        res_rank = len(preferred_resolutions) + 1
+        for p_idx, (pw, ph) in enumerate(preferred_resolutions):
+            if w == pw and h == ph:
+                res_rank = p_idx
+                break
+        if res_rank > len(preferred_resolutions):
+            if abs((w / float(h)) - (16.0 / 9.0)) < 0.08 and w <= 1920:
+                res_rank = len(preferred_resolutions)
+
+        # Prioridade de formato de pixel (NV12 / YUYV / RGBX / JPEG primeiro; evitar Y16/P010)
+        if pfmt_name in _PREFERRED_PIXEL_FORMAT_RANK:
+            pix_rank = _PREFERRED_PIXEL_FORMAT_RANK[pfmt_name]
+        elif pfmt_name in _AVOID_PIXEL_FORMATS:
+            pix_rank = 50
+        else:
+            pix_rank = 20
+
+        # Penaliza se FPS < 15 e aproxima de 30 fps
+        fps_bucket = 0 if max_fps >= 24.0 else (1 if max_fps >= 15.0 else 2)
+        fps_dist = abs(max_fps - 30.0) if max_fps > 0 else 30.0
+        res_dist = abs(w - 1280) + abs(h - 720)
+
+        score = (res_rank, 1 if pix_rank >= 50 else 0, pix_rank, fps_bucket * 100.0 + fps_dist, res_dist + idx)
+        candidates.append((score, fmt))
+
+    if not candidates:
+        return formats[0]
+
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def _read_video_frame_plane(frame: Any, plane_idx: int, expected_size: int) -> Optional[bytes]:
+    """Lê bytes de um plano de ``QVideoFrame`` já mapeado (antes do ``unmap()``)."""
+    try:
+        ptr = frame.bits(plane_idx)
+    except Exception:
+        return None
+    if ptr is None:
+        return None
+
+    mapped_sz = 0
+    try:
+        mapped_sz = int(frame.mappedBytes(plane_idx))
+    except Exception:
+        mapped_sz = 0
+
+    if isinstance(ptr, (bytes, bytearray)):
+        return bytes(ptr[:expected_size]) if expected_size > 0 else bytes(ptr)
+
+    if isinstance(ptr, memoryview):
+        nbytes = ptr.nbytes
+        take = min(nbytes, expected_size) if expected_size > 0 else nbytes
+        return ptr[:take].tobytes()
+
+    # Fallback para VoidPtr (shiboken6) / sip.voidptr
+    try:
+        size = mapped_sz if mapped_sz > 0 else expected_size
+        if hasattr(ptr, "setsize") and size > 0:
+            ptr.setsize(size)
+        mv = memoryview(ptr)
+        take = min(mv.nbytes, expected_size) if expected_size > 0 else mv.nbytes
+        return mv[:take].tobytes()
+    except Exception:
+        try:
+            raw = bytes(ptr)
+            return raw[:expected_size] if expected_size > 0 else raw
+        except Exception:
+            return None
+
+
+def _decode_mapped_video_frame_to_rgb(frame: Any, w: int, h: int, pfmt_name: str):
+    """
+    Converte o buffer bruto de um ``QVideoFrame`` já mapeado em ``ReadOnly``
+    (NV12, NV21, YUYV/YUY2, UYVY, YUV420P/YV12, JPEG ou BGRA/RGBA/ARGB)
+    para array NumPy RGB ``uint8`` contíguo ``(H, W, 3)`` via OpenCV.
+    """
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    planes = 1
+    try:
+        planes = max(1, int(frame.planeCount()))
+    except Exception:
+        planes = 1
+
+    def _bpl(plane_idx: int, fallback: int) -> int:
+        try:
+            val = int(frame.bytesPerLine(plane_idx))
+            return val if val > 0 else fallback
+        except Exception:
+            return fallback
+
+    # 1) NV12 / NV21 (semi-planar 4:2:0 — padrão mais comum no Windows Media Foundation)
+    if pfmt_name in ("Format_NV12", "Format_NV21"):
+        bpl0 = _bpl(0, w)
+        uv_h = h // 2
+        if planes >= 2:
+            y_raw = _read_video_frame_plane(frame, 0, h * bpl0)
+            bpl1 = _bpl(1, w)
+            uv_raw = _read_video_frame_plane(frame, 1, uv_h * bpl1)
+            if y_raw is None or uv_raw is None:
+                return None
+            if len(y_raw) < h * bpl0 or len(uv_raw) < uv_h * bpl1:
+                return None
+            y_plane = np.frombuffer(y_raw, dtype=np.uint8, count=h * bpl0).reshape((h, bpl0))[:, :w]
+            uv_plane = np.frombuffer(uv_raw, dtype=np.uint8, count=uv_h * bpl1).reshape((uv_h, bpl1))[:, :w]
+            yuv = np.ascontiguousarray(np.vstack((y_plane, uv_plane)))
+        else:
+            total_rows = h + uv_h
+            raw = _read_video_frame_plane(frame, 0, total_rows * bpl0)
+            if raw is None or len(raw) < total_rows * bpl0:
+                return None
+            yuv = np.ascontiguousarray(
+                np.frombuffer(raw, dtype=np.uint8, count=total_rows * bpl0).reshape((total_rows, bpl0))[:, :w]
+            )
+        code = cv2.COLOR_YUV2RGB_NV12 if pfmt_name == "Format_NV12" else cv2.COLOR_YUV2RGB_NV21
+        return np.ascontiguousarray(cv2.cvtColor(yuv, code))
+
+    # 2) YUYV (YUY2) / UYVY (empacotado 4:2:2 — 2 bytes/pixel, comum em webcams USB Logitech/HP)
+    if pfmt_name in ("Format_YUYV", "Format_YUY2", "Format_UYVY"):
+        bpl0 = _bpl(0, w * 2)
+        raw = _read_video_frame_plane(frame, 0, h * bpl0)
+        if raw is None or len(raw) < h * bpl0:
+            return None
+        packed = np.frombuffer(raw, dtype=np.uint8, count=h * bpl0).reshape((h, bpl0))[:, : w * 2]
+        packed = np.ascontiguousarray(packed).reshape((h, w, 2))
+        code = cv2.COLOR_YUV2RGB_UYVY if pfmt_name == "Format_UYVY" else cv2.COLOR_YUV2RGB_YUY2
+        return np.ascontiguousarray(cv2.cvtColor(packed, code))
+
+    # 3) YUV420P (I420) / YV12 (planar 4:2:0 em 3 planos ou 1 plano contínuo)
+    if pfmt_name in ("Format_YUV420P", "Format_YV12"):
+        bpl0 = _bpl(0, w)
+        uv_h = h // 2
+        uv_w = w // 2
+        if planes >= 3:
+            bpl1 = _bpl(1, uv_w)
+            bpl2 = _bpl(2, uv_w)
+            y_raw = _read_video_frame_plane(frame, 0, h * bpl0)
+            p1_raw = _read_video_frame_plane(frame, 1, uv_h * bpl1)
+            p2_raw = _read_video_frame_plane(frame, 2, uv_h * bpl2)
+            if y_raw is None or p1_raw is None or p2_raw is None:
+                return None
+            y_pl = np.frombuffer(y_raw, dtype=np.uint8, count=h * bpl0).reshape((h, bpl0))[:, :w]
+            p1 = np.frombuffer(p1_raw, dtype=np.uint8, count=uv_h * bpl1).reshape((uv_h, bpl1))[:, :uv_w]
+            p2 = np.frombuffer(p2_raw, dtype=np.uint8, count=uv_h * bpl2).reshape((uv_h, bpl2))[:, :uv_w]
+            buf = np.concatenate([y_pl.ravel(), p1.ravel(), p2.ravel()]).reshape((h + uv_h, w))
+            yuv = np.ascontiguousarray(buf)
+        else:
+            total_rows = h + uv_h
+            raw = _read_video_frame_plane(frame, 0, total_rows * bpl0)
+            if raw is None or len(raw) < total_rows * bpl0:
+                return None
+            yuv = np.ascontiguousarray(
+                np.frombuffer(raw, dtype=np.uint8, count=total_rows * bpl0).reshape((total_rows, bpl0))[:, :w]
+            )
+        code = cv2.COLOR_YUV2RGB_I420 if pfmt_name == "Format_YUV420P" else cv2.COLOR_YUV2RGB_YV12
+        return np.ascontiguousarray(cv2.cvtColor(yuv, code))
+
+    # 4) MJPEG / JPEG bruto
+    if pfmt_name == "Format_Jpeg":
+        try:
+            sz = int(frame.mappedBytes(0))
+        except Exception:
+            sz = 0
+        raw = _read_video_frame_plane(frame, 0, sz)
+        if not raw:
+            return None
+        bgr = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            return None
+        return np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+    # 5) Formatos empacotados 32-bit RGB/BGR
+    if pfmt_name in (
+        "Format_BGRA8888",
+        "Format_BGRX8888",
+        "Format_RGBA8888",
+        "Format_RGBX8888",
+        "Format_ARGB8888",
+        "Format_XRGB8888",
+        "Format_ABGR8888",
+        "Format_XBGR8888",
+    ):
+        bpl0 = _bpl(0, w * 4)
+        raw = _read_video_frame_plane(frame, 0, h * bpl0)
+        if raw is None or len(raw) < h * bpl0:
+            return None
+        arr = np.frombuffer(raw, dtype=np.uint8, count=h * bpl0).reshape((h, bpl0))[:, : w * 4]
+        arr4 = np.ascontiguousarray(arr).reshape((h, w, 4))
+        if pfmt_name in ("Format_BGRA8888", "Format_BGRX8888"):
+            return np.ascontiguousarray(cv2.cvtColor(arr4, cv2.COLOR_BGRA2RGB))
+        if pfmt_name in ("Format_RGBA8888", "Format_RGBX8888"):
+            return np.ascontiguousarray(cv2.cvtColor(arr4, cv2.COLOR_RGBA2RGB))
+        if pfmt_name in ("Format_ARGB8888", "Format_XRGB8888"):
+            return np.ascontiguousarray(arr4[:, :, [1, 2, 3]])
+        return np.ascontiguousarray(arr4[:, :, [3, 2, 1]])
+
+    return None
+
+
+def video_frame_to_qimage(frame: Any) -> Tuple[Optional[Any], str]:
+    """
+    Converte ``QVideoFrame`` em ``QImage`` (``Format_RGB888`` com ``.copy()``):
+    1. Tenta o caminho nativo ``frame.toImage()``.
+    2. Se ``img.isNull()``, mapeia ``frame.map(QVideoFrame.MapMode.ReadOnly)``, decodifica
+       NV12 / YUYV (YUY2) / UYVY / YUV420P / JPEG / BGRA / RGBA via OpenCV para RGB888,
+       executa ``frame.unmap()`` em ``finally`` e retorna ``QImage(...).copy()``.
+    3. Em caso de falha, retorna ``(None, detalhe_com_pixelFormat_e_resolucao)``.
+    """
+    from PySide6.QtGui import QImage
+
+    if frame is None or not frame.isValid():
+        return None, ""
+
+    try:
+        w = int(frame.width())
+        h = int(frame.height())
+    except Exception:
+        w, h = 0, 0
+    pfmt_name = _format_pixel_name(frame.pixelFormat()) if hasattr(frame, "pixelFormat") else "Format_Invalid"
+
+    # Caminho 1: conversão nativa Qt6 (frame.toImage())
+    try:
+        img = frame.toImage()
+        if img is not None and not img.isNull():
+            rgb_img = img.convertToFormat(QImage.Format.Format_RGB888).copy()
+            if rgb_img is not None and not rgb_img.isNull():
+                return rgb_img, ""
+    except Exception as exc:
+        logger.debug("frame.toImage() falhou (%s %dx%d): %s", pfmt_name, w, h, exc)
+
+    # Caminho 2: mapeamento ReadOnly + conversão OpenCV (NV12 / YUY2 / etc. -> RGB888)
+    if w <= 0 or h <= 0:
+        return None, f"img.isNull() [{pfmt_name} {w}x{h}]"
+
+    try:
+        from PySide6.QtMultimedia import QVideoFrame
+
+        map_mode = QVideoFrame.MapMode.ReadOnly
+    except Exception:
+        map_mode = 1  # ReadOnly fallback
+
+    mapped = False
+    try:
+        mapped = bool(frame.map(map_mode))
+        if not mapped:
+            return None, f"img.isNull() / map() falhou [{pfmt_name} {w}x{h}]"
+
+        rgb_arr = _decode_mapped_video_frame_to_rgb(frame, w, h, pfmt_name)
+        if rgb_arr is None:
+            planes = frame.planeCount() if hasattr(frame, "planeCount") else 0
+            return None, f"Formato não suportado [{pfmt_name} {w}x{h} planes={planes}]"
+
+        qimg = rgb_frame_to_qimage(rgb_arr)
+        if qimg is None or qimg.isNull():
+            return None, f"Falha QImage RGB888 [{pfmt_name} {w}x{h}]"
+        return qimg, ""
+    except Exception as exc:
+        return None, f"Erro decodificação [{pfmt_name} {w}x{h}]: {exc}"
+    finally:
+        if mapped:
+            try:
+                frame.unmap()
+            except Exception:
+                pass
+
+
+def _create_qt_gui_dispatcher(parent: Any = None):
+    """
+    Cria um ``QObject`` vinculado à GUI Thread do Qt para garantir que chamadas a
+    ``QMediaDevices`` / ``QCamera`` / ``QMediaCaptureSession`` / ``QVideoSink`` nunca
+    rodem em ``threading.Thread`` ou ``QThread`` secundária.
+    """
+    try:
+        from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
+
+        class _GuiThreadDispatcher(QObject):
+            _invoke = Signal(object)
+
+            def __init__(self, p=None):
+                super().__init__(p)
+                if p is None:
+                    app = QCoreApplication.instance()
+                    if app is not None and self.thread() != app.thread():
+                        self.moveToThread(app.thread())
+                self._invoke.connect(self._execute, Qt.ConnectionType.QueuedConnection)
+
+            def _execute(self, fn):
+                if callable(fn):
+                    fn()
+
+            def dispatch(self, fn):
+                if _is_qt_main_thread():
+                    fn()
+                else:
+                    self._invoke.emit(fn)
+
+        return _GuiThreadDispatcher(parent)
+    except Exception:
+        return None
+
+
 class LocalVideoCapturer:
     """
     Controlador unificado de captura de vídeo do PlenárioTV Core e PlenárioTV Cliente:
-    - **Webcam**: captura 100% nativa via ``PySide6.QtMultimedia`` (``QCamera`` +
-      ``QMediaCaptureSession`` + ``QVideoSink``), convertendo cada frame no sinal
-      ``videoFrameChanged`` com ``frame.toImage().convertToFormat(QImage.Format.Format_RGB888).copy()``.
+    - **Webcam**: captura 100% nativa via ``PySide6.QtMultimedia`` (``QMediaDevices``,
+      ``QCamera``, ``QMediaCaptureSession``, ``QVideoSink``), executando **estritamente
+      na Thread Principal (GUI Thread)** do Qt, com seleção obrigatória de ``QCameraFormat``
+      (1280x720 / 640x480) antes de ``camera.start()`` e fallback robusto de conversão
+      ``QVideoFrame`` (NV12 / YUY2 -> RGB888 via ``frame.map(ReadOnly)`` + OpenCV).
     - **Tela Cheia / Janela Específica**: captura via ``mss`` em thread dedicada.
     - **Sessão Windows**: ``pause_for_session_lock()`` interrompe a ``QCamera`` e libera o
-      dispositivo USB; ``resume_from_session_unlock()`` retoma automaticamente.
+      dispositivo USB; ``resume_from_session_unlock()`` retoma automaticamente na GUI Thread.
     """
 
     def __init__(
@@ -373,6 +780,8 @@ class LocalVideoCapturer:
         fps: int = 25,
         on_qimage: Optional[Callable[[Any], None]] = None,
         on_frame: Optional[Callable[[Any], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
+        parent: Any = None,
     ) -> None:
         self.source_type = source_type
         self.camera_name = str(camera_name or "").strip()
@@ -382,6 +791,8 @@ class LocalVideoCapturer:
         self.fps = max(5, int(fps))
         self.on_qimage = on_qimage
         self.on_frame = on_frame
+        self.on_status = on_status
+        self._qt_parent = parent
 
         self._running = False
         self._paused_lock = False
@@ -390,11 +801,14 @@ class LocalVideoCapturer:
         self._latest_frame = None
         self._diagnostic_msg: str = ""
         self._active_device_name: str = ""
+        self._active_format_desc: str = ""
+        self._last_null_log_ts: float = 0.0
 
-        # Objetos nativos QtMultimedia (vivem na thread GUI Qt)
+        # Objetos nativos QtMultimedia (instanciados e operados EXCLUSIVAMENTE na GUI Thread)
         self._camera = None
         self._capture_session = None
         self._video_sink = None
+        self._gui_dispatcher = _create_qt_gui_dispatcher(parent)
 
         # Thread dedicada apenas para captura de Tela Cheia / Janela (mss)
         self._screen_thread: Optional[threading.Thread] = None
@@ -402,6 +816,10 @@ class LocalVideoCapturer:
     @property
     def active_device_name(self) -> str:
         return self._active_device_name or self.camera_name
+
+    @property
+    def active_format_description(self) -> str:
+        return self._active_format_desc
 
     def get_latest_qimage(self):
         with self._lock:
@@ -415,6 +833,39 @@ class LocalVideoCapturer:
         with self._lock:
             return self._diagnostic_msg
 
+    def _set_diagnostic_msg(self, msg: str) -> None:
+        changed = False
+        cb = None
+        with self._lock:
+            if msg != self._diagnostic_msg:
+                self._diagnostic_msg = msg
+                changed = True
+                cb = self.on_status
+        if changed and cb:
+            try:
+                cb(msg)
+            except Exception as exc:
+                logger.debug("Erro no callback on_status: %s", exc)
+
+    def _run_on_gui_thread(self, fn: Callable[[], None]) -> None:
+        """Executa ``fn`` estritamente na Thread Principal (GUI Thread) do Qt."""
+        if _is_qt_main_thread():
+            fn()
+            return
+        if self._gui_dispatcher is not None:
+            self._gui_dispatcher.dispatch(fn)
+            return
+        try:
+            from PySide6.QtCore import QCoreApplication, QTimer
+
+            app = QCoreApplication.instance()
+            if app is not None:
+                QTimer.singleShot(0, app, fn)
+                return
+        except Exception:
+            pass
+        logger.warning("Execução QtMultimedia solicitada fora da GUI Thread sem dispatcher ativo.")
+
     def start(self) -> None:
         with self._lock:
             if self._running:
@@ -425,14 +876,14 @@ class LocalVideoCapturer:
 
         if not paused:
             if src == "webcam":
-                self._start_qt_camera()
+                self._run_on_gui_thread(self._start_qt_camera)
             else:
                 self._ensure_screen_thread()
 
     def stop(self) -> None:
         with self._lock:
             self._running = False
-        self._stop_qt_camera()
+        self._run_on_gui_thread(self._stop_qt_camera)
 
     def set_source(self, source_type: str, camera_name: str = "", window_hwnd: int = 0) -> None:
         with self._lock:
@@ -446,73 +897,108 @@ class LocalVideoCapturer:
             return
 
         if source_type == "webcam":
-            self._start_qt_camera()
+            self._run_on_gui_thread(self._start_qt_camera)
         else:
-            self._stop_qt_camera()
+            self._run_on_gui_thread(self._stop_qt_camera)
             self._ensure_screen_thread()
 
     def pause_for_session_lock(self) -> None:
-        """Libera a webcam USB imediatamente ao detectar WTS_SESSION_LOCK."""
+        """Libera a webcam USB imediatamente ao detectar WTS_SESSION_LOCK (na GUI Thread)."""
         with self._lock:
             self._paused_lock = True
-        self._stop_qt_camera()
+        self._run_on_gui_thread(self._stop_qt_camera)
         logger.info("Captura de vídeo pausada e câmera USB liberada (WTS_SESSION_LOCK).")
 
     def resume_from_session_unlock(self) -> None:
-        """Retoma a captura automaticamente ao detectar WTS_SESSION_UNLOCK."""
+        """Retoma a captura automaticamente ao detectar WTS_SESSION_UNLOCK (na GUI Thread)."""
         with self._lock:
             self._paused_lock = False
             running = self._running
             src = self.source_type
         if running and src == "webcam":
-            self._start_qt_camera()
+            self._run_on_gui_thread(self._start_qt_camera)
         logger.info("Captura de vídeo retomada (WTS_SESSION_UNLOCK).")
 
     # -------------------------------------------------------------------------
-    # Pipeline Nativo PySide6.QtMultimedia (QCamera + QMediaCaptureSession + QVideoSink)
+    # Pipeline Nativo PySide6.QtMultimedia (Estritamente na GUI Thread)
     # -------------------------------------------------------------------------
 
     def _start_qt_camera(self) -> None:
+        # Garantia extra: nunca instanciar/iniciar QCamera fora da GUI Thread
+        if not _is_qt_main_thread():
+            self._run_on_gui_thread(self._start_qt_camera)
+            return
+
         self._stop_qt_camera()
         try:
             from PySide6.QtMultimedia import QCamera, QMediaCaptureSession, QVideoSink
 
             device = find_qt_camera_device(self.camera_name)
             if device is None:
-                with self._lock:
-                    self._diagnostic_msg = "Nenhuma câmera detectada (QtMultimedia)"
+                self._set_diagnostic_msg("Nenhuma câmera detectada (QtMultimedia)")
                 logger.warning("Nenhuma câmera encontrada via QMediaDevices.videoInputs().")
                 return
 
             self._active_device_name = (device.description() or "").strip()
             self.camera_name = self._active_device_name
 
-            self._camera = QCamera(device)
-            self._video_sink = QVideoSink()
-            self._capture_session = QMediaCaptureSession()
+            # Seleção obrigatória de QCameraFormat (1280x720 ou 640x480 fallback) ANTES de start()
+            preferred_res = ((self.width, self.height), (1280, 720), (640, 480))
+            dedup_res: List[Tuple[int, int]] = []
+            for r in preferred_res:
+                if r not in dedup_res:
+                    dedup_res.append(r)
+
+            chosen_fmt = select_camera_format(device, preferred_resolutions=tuple(dedup_res))
+            if chosen_fmt is None:
+                self._active_format_desc = ""
+                msg = f"Sem formato suportado ({self._active_device_name}): videoFormats() vazio"
+                self._set_diagnostic_msg(msg)
+                logger.warning("%s", msg)
+                return
+
+            self._active_format_desc = _camera_format_summary(chosen_fmt)
+
+            self._camera = QCamera(device, self._qt_parent) if self._qt_parent is not None else QCamera(device)
+            # Obrigatório definir QCameraFormat antes de iniciar a câmera (evita erro WMF MF_E_NOT_FOUND)
+            self._camera.setCameraFormat(chosen_fmt)
+
+            self._video_sink = QVideoSink(self._qt_parent) if self._qt_parent is not None else QVideoSink()
+            self._capture_session = (
+                QMediaCaptureSession(self._qt_parent) if self._qt_parent is not None else QMediaCaptureSession()
+            )
             self._capture_session.setCamera(self._camera)
             self._capture_session.setVideoSink(self._video_sink)
 
             self._video_sink.videoFrameChanged.connect(self._on_qt_video_frame)
             self._camera.errorOccurred.connect(self._on_qt_camera_error)
 
-            with self._lock:
-                self._diagnostic_msg = ""
-
+            self._set_diagnostic_msg(f"Iniciando {self._active_device_name} ({self._active_format_desc})...")
             self._camera.start()
-            logger.info("Câmera iniciada via PySide6.QtMultimedia: '%s'.", self._active_device_name)
+            logger.info(
+                "Câmera iniciada na GUI Thread via QtMultimedia: '%s' [%s].",
+                self._active_device_name,
+                self._active_format_desc,
+            )
         except Exception as exc:
-            with self._lock:
-                self._diagnostic_msg = f"Erro QtMultimedia: {exc}"
+            self._set_diagnostic_msg(f"Erro QtMultimedia ({self.camera_name}): {exc}")
             logger.warning("Falha ao iniciar QCamera '%s': %s", self.camera_name, exc)
 
     def _stop_qt_camera(self) -> None:
+        if not _is_qt_main_thread():
+            self._run_on_gui_thread(self._stop_qt_camera)
+            return
+
         if self._video_sink is not None:
             try:
                 self._video_sink.videoFrameChanged.disconnect(self._on_qt_video_frame)
             except Exception:
                 pass
         if self._camera is not None:
+            try:
+                self._camera.errorOccurred.disconnect(self._on_qt_camera_error)
+            except Exception:
+                pass
             try:
                 self._camera.stop()
             except Exception:
@@ -525,6 +1011,12 @@ class LocalVideoCapturer:
             try:
                 self._capture_session.setCamera(None)
                 self._capture_session.setVideoSink(None)
+                self._capture_session.deleteLater()
+            except Exception:
+                pass
+        if self._video_sink is not None:
+            try:
+                self._video_sink.deleteLater()
             except Exception:
                 pass
         self._camera = None
@@ -532,29 +1024,32 @@ class LocalVideoCapturer:
         self._capture_session = None
 
     def _on_qt_camera_error(self, _error, error_string: str) -> None:
-        msg = f"Sem sinal ({self._active_device_name}): {error_string}"
-        with self._lock:
-            self._diagnostic_msg = msg
-        logger.warning("Erro na QCamera '%s': %s", self._active_device_name, error_string)
+        fmt_tag = f" • {self._active_format_desc}" if self._active_format_desc else ""
+        msg = f"Sem sinal ({self._active_device_name}{fmt_tag}): {error_string}"
+        self._set_diagnostic_msg(msg)
+        logger.warning("Erro na QCamera '%s' [%s]: %s", self._active_device_name, self._active_format_desc, error_string)
 
     def _on_qt_video_frame(self, frame) -> None:
-        from PySide6.QtGui import QImage
-
         if not self._running or self._paused_lock or self.source_type != "webcam":
             return
         if frame is None or not frame.isValid():
             return
 
-        # Conversão nativa Qt6 exigida: frame.toImage().convertToFormat(Format_RGB888).copy()
-        qimg = frame.toImage().convertToFormat(QImage.Format.Format_RGB888).copy()
-        if qimg.isNull():
+        qimg, err_detail = video_frame_to_qimage(frame)
+        if qimg is None or qimg.isNull():
+            diag = f"Sem imagem ({self._active_device_name}): {err_detail or 'QImage nula'}"
+            self._set_diagnostic_msg(diag)
+            now = time.monotonic()
+            if (now - self._last_null_log_ts) >= 3.0:
+                self._last_null_log_ts = now
+                logger.warning("%s", diag)
             return
 
         with self._lock:
             self._latest_qimage = qimg
-            self._diagnostic_msg = ""
             cb_qimg = self.on_qimage
             cb_np = self.on_frame
+        self._set_diagnostic_msg("")
 
         if cb_qimg:
             try:
