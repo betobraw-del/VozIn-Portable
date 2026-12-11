@@ -14,8 +14,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
           if ($req) { pip install -r $req.FullName }
-          pip install pyinstaller
-      - name: Organizar pacote vozin e compilar
+          pip install pyinstaller pillow
+      - name: Organizar pacote vozin e compilar com icones
         run: |
           $ErrorActionPreference = "Stop"
           $coreFile = Get-ChildItem -Recurse -Filter "VozInCore.py" | Select-Object -First 1
@@ -24,7 +24,7 @@ jobs:
           $srcDir = $coreFile.DirectoryName
           Set-Location $srcDir
 
-          # Cria a pasta 'vozin' e garante que TODOS os .py auxiliares estejam dentro dela
+          # Garante pacote vozin e submodulos
           New-Item -ItemType Directory -Force -Path "vozin"
           New-Item -ItemType File -Force -Path "vozin\__init__.py"
           
@@ -37,8 +37,15 @@ jobs:
               $hiddenImports += "--hidden-import=vozin.$modName"
           }
 
-          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInCore $coreFile.Name
-          pyinstaller --noconfirm --onedir --windowed --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInPonto $pontoFile.Name
+          # Define argumentos de icone se os arquivos existirem em assets/
+          $iconCoreArg = @()
+          if (Test-Path "assets\core.ico") { $iconCoreArg = @("--icon=assets\core.ico") }
+
+          $iconPontoArg = @()
+          if (Test-Path "assets\ponto.ico") { $iconPontoArg = @("--icon=assets\ponto.ico") }
+
+          pyinstaller --noconfirm --onedir --windowed @iconCoreArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInCore $coreFile.Name
+          pyinstaller --noconfirm --onedir --windowed @iconPontoArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInPonto $pontoFile.Name
           
           New-Item -ItemType Directory -Force -Path "dist_final\VozIn_Portable"
           Copy-Item -Path "dist\VozInCore\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
