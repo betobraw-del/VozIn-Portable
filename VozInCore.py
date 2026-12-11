@@ -417,9 +417,10 @@ class ProgramMonitorWidget(QWidget):
         self._render_to_label()
         super().resizeEvent(event)
 
-    def set_frame_and_label(self, qimage: QImage, source_label: str) -> None:
+    def set_frame_and_label(self, qimage: QImage, source_label: str, diagnostic_text: str = "") -> None:
         self._video_qimage = qimage
         self._active_source_label = source_label
+        self._diagnostic_text = (diagnostic_text or "").strip()
         self._render_to_label()
 
     def set_selected_layer(self, key: str) -> None:
@@ -448,6 +449,19 @@ class ProgramMonitorWidget(QWidget):
             selected_layer=self.selected_layer,
             draw_guides=self.show_guides,
         )
+
+        # Aviso discreto centralizado caso ret==False ou frame.mean()==0
+        diag = getattr(self, "_diagnostic_text", "")
+        if diag:
+            diag_w = min(560, cw - 60)
+            diag_h = 46
+            diag_rect = QRectF((cw - diag_w) / 2.0, (ch - diag_h) / 2.0, diag_w, diag_h)
+            p.setPen(QPen(QColor("#F59E0B"), 1.5))
+            p.setBrush(QColor(15, 20, 30, 215))
+            p.drawRoundedRect(diag_rect, 8, 8)
+            p.setPen(QColor("#FBBF24"))
+            p.setFont(QFont("Segoe UI", 14, QFont.Weight.Bold))
+            p.drawText(diag_rect, Qt.AlignmentFlag.AlignCenter, diag)
 
         # Etiqueta discreta da fonte ativa no canto inferior esquerdo
         badge_rect = QRectF(14, max(10, ch - 36), min(460, cw - 28), 26)
@@ -1356,12 +1370,12 @@ class VozInCoreWindow(QMainWindow):
         xr_cfg = self.config.get("xr16", {})
         net_cfg = self.config.get("network", {})
 
-        # 1) Captura da Câmera Local do Servidor (exibida quando todos os microfones fechados)
+        # 1) Captura da Câmera Local do Servidor em resolução nativa padrão (escala para PGM no compositor)
         self.local_capturer = LocalVideoCapturer(
             source_type="webcam",
             camera_index=int(self.config.get("local_camera_index", 0)),
-            width=self.out_w,
-            height=self.out_h,
+            width=640,
+            height=480,
             fps=self.out_fps,
             on_frame=self._on_local_camera_frame,
         )
@@ -1451,14 +1465,19 @@ class VozInCoreWindow(QMainWindow):
                 raw_rgb = self._local_frame_rgb
 
         src_label = "CÂMERA LOCAL (PLENÁRIO)"
+        diag_text = self.local_capturer.get_diagnostic_message() if hasattr(self, "local_capturer") else ""
         if active_ch > 0:
             st = self.channel_mgr.get_channel(active_ch)
             pin_tag = " [FIXADO]" if self.channel_mgr.pinned_channel == active_ch else ""
             src_label = f"CH {active_ch:02d} — {st.name if st else ''}{pin_tag}"
+            if active_ch in self._channel_frames_rgb:
+                diag_text = ""
 
         try:
             if raw_rgb is None:
-                raw_rgb = make_placeholder_frame(self.out_w, self.out_h, f"VOZINCORE • {src_label}")
+                cam_idx = int(self.config.get("local_camera_index", 0))
+                diag_text = diag_text or f"Sem sinal no índice {cam_idx}"
+                raw_rgb = make_placeholder_frame(self.out_w, self.out_h, title=diag_text)
 
             graded_rgb = apply_ptz_and_color(raw_rgb, self.ptz_settings, (self.out_w, self.out_h))
             base_qimg = rgb_frame_to_qimage(graded_rgb)
@@ -1470,8 +1489,8 @@ class VozInCoreWindow(QMainWindow):
             base_qimg = QImage(self.out_w, self.out_h, QImage.Format.Format_RGB888)
             base_qimg.fill(QColor("#111622"))
 
-        # Atualiza Monitor de Programa no Core (com guias interativas se ativadas)
-        self.monitor.set_frame_and_label(base_qimg, src_label)
+        # Atualiza Monitor de Programa no Core (com guias interativas e diagnóstico se sem sinal)
+        self.monitor.set_frame_and_label(base_qimg, src_label, diagnostic_text=diag_text)
 
         # Renderiza saída limpa (sem guias de seleção) se instância for autoridade ativa
         if not self.failover.is_active_authority:
@@ -1821,11 +1840,16 @@ class VozInCoreWindow(QMainWindow):
         self.cmb_local_cam.blockSignals(True)
         self.cmb_local_cam.clear()
         saved_idx = int(self.config.get("local_camera_index", 0))
-        for cam_idx, label in enumerate_webcams(max_index=5):
+        for cam_idx, label in enumerate_webcams(max_index=6):
             self.cmb_local_cam.addItem(f"📷 {label}", cam_idx)
         pos = self.cmb_local_cam.findData(saved_idx)
         if pos >= 0:
             self.cmb_local_cam.setCurrentIndex(pos)
+        elif self.cmb_local_cam.count() > 0:
+            self.cmb_local_cam.setCurrentIndex(0)
+            first_idx = self.cmb_local_cam.itemData(0)
+            if first_idx is not None:
+                self.config["local_camera_index"] = int(first_idx)
         self.cmb_local_cam.blockSignals(False)
 
     def _on_local_cam_changed(self) -> None:
@@ -1833,11 +1857,12 @@ class VozInCoreWindow(QMainWindow):
         if cam_idx is None:
             return
         idx = int(cam_idx)
+        label = self.cmb_local_cam.currentText()
         self.config["local_camera_index"] = idx
         if hasattr(self, "local_capturer"):
             self.local_capturer.set_source("webcam", camera_index=idx)
         save_json_config("core_config.json", self.config)
-        self.statusBar().showMessage(f"Câmera local do servidor alterada para Webcam {idx} (DirectShow 1280x720 MJPG).", 4000)
+        self.statusBar().showMessage(f"Câmera local do servidor alterada para {label} (DirectShow).", 4000)
 
     # -------------------------------------------------------------------------
     # Ações CG Studio & Monitor Visual Interativo

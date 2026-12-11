@@ -11,6 +11,7 @@ mss>=9.0.1
 Pillow>=10.3.0
 
 # Opcionais recomendados para Broadcast / Windows:
+pygrabber>=0.1
 pyvirtualcam>=0.11.1
 soundcard>=0.4.3
 

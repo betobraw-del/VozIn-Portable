@@ -67,6 +67,8 @@ python -m PyInstaller ^
     --hidden-import=httpx ^
     --hidden-import=psutil ^
     --hidden-import=pyvirtualcam ^
+    --hidden-import=pygrabber.dshow_graph ^
+    --hidden-import=comtypes ^
     --collect-submodules=vozin ^
     "%ROOT_DIR%VozInCore.py"
 if errorlevel 1 goto BUILD_FAIL
@@ -87,6 +89,8 @@ python -m PyInstaller ^
     --hidden-import=mss ^
     --hidden-import=psutil ^
     --hidden-import=soundcard ^
+    --hidden-import=pygrabber.dshow_graph ^
+    --hidden-import=comtypes ^
     --collect-submodules=vozin ^
     "%ROOT_DIR%VozInPonto.py"
 if errorlevel 1 goto BUILD_FAIL

@@ -80,8 +80,8 @@ DEFAULT_PONTO_CONFIG: Dict[str, Any] = {
     "video": {
         "source_type": "webcam",
         "camera_index": 0,
-        "capture_width": 1280,
-        "capture_height": 720,
+        "capture_width": 640,
+        "capture_height": 480,
         "warm_fps": 6,
         "warm_jpeg_quality": 45,
         "live_fps": 25,
@@ -108,6 +108,7 @@ class PontoSignalBridge(QObject):
     state_updated = Signal(dict)
     return_frame_ready = Signal(QImage)
     local_preview_ready = Signal(QImage)
+    pip_status_changed = Signal(str)
 
 
 # =============================================================================
@@ -525,6 +526,16 @@ class ReturnVideoCanvas(QWidget):
         self.lbl_pip_badge.setStyleSheet(
             "background-color:rgba(10,15,25,195); color:#E2E8F0; font-size:8px; font-weight:700; border:none; border-radius:3px;"
         )
+
+        # Texto discreto de diagnóstico centralizado no PiP quando sem sinal ou brilho == 0
+        self.lbl_pip_status = QLabel("", self.pip_frame)
+        self.lbl_pip_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_pip_status.setWordWrap(True)
+        self.lbl_pip_status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_pip_status.setStyleSheet(
+            "background-color:rgba(15,20,30,185); color:#FBBF24; font-size:10px; font-weight:700; border:none; padding:4px;"
+        )
+        self.lbl_pip_status.setVisible(False)
         self._layout_children()
 
     def _layout_children(self) -> None:
@@ -549,8 +560,10 @@ class ReturnVideoCanvas(QWidget):
         pip_y = max(dy + 8, dy + dh - pip_h - 14)
         self.pip_frame.setGeometry(pip_x, pip_y, pip_w, pip_h)
         self.lbl_pip.setGeometry(2, 2, max(196, pip_w - 4), max(110, pip_h - 4))
+        self.lbl_pip_status.setGeometry(8, max(26, (pip_h - 34) // 2), max(180, pip_w - 16), 34)
         self.lbl_pip_badge.move(6, 6)
         self.pip_frame.raise_()
+        self.lbl_pip_status.raise_()
         self.lbl_pip_badge.raise_()
 
     def resizeEvent(self, event) -> None:
@@ -591,6 +604,15 @@ class ReturnVideoCanvas(QWidget):
                 )
             self.lbl_pip.setPixmap(pix)
 
+    def set_pip_status(self, message: str) -> None:
+        msg = (message or "").strip()
+        if msg:
+            self.lbl_pip_status.setText(msg)
+            self.lbl_pip_status.setVisible(True)
+            self.lbl_pip_status.raise_()
+        else:
+            self.lbl_pip_status.setVisible(False)
+
     def set_status_text(self, text: str) -> None:
         self._status_overlay = text
         if self._return_img is None:
@@ -627,6 +649,7 @@ class VozInPontoController(QMainWindow):
         self.signals.state_updated.connect(self._on_state_updated_ui)
         self.signals.return_frame_ready.connect(self._on_return_frame_ui)
         self.signals.local_preview_ready.connect(self._on_local_preview_ui)
+        self.signals.pip_status_changed.connect(self._on_pip_status_ui)
 
         # Construção das 3 superfícies: Janela Principal, Moeda Flutuante e Mini-Janela
         self._build_main_ui()
@@ -754,8 +777,9 @@ class VozInPontoController(QMainWindow):
         self.cmb_source.blockSignals(True)
         self.cmb_source.clear()
 
-        # 1) Webcams locais disponíveis
-        for cam_idx, label in enumerate_webcams(max_index=5):
+        # 1) Webcams locais disponíveis com nomes reais DirectShow (0..5, sem IR Camera)
+        webcams = enumerate_webcams(max_index=6)
+        for cam_idx, label in webcams:
             self.cmb_source.addItem(f"📷 {label}", ("webcam", cam_idx, 0))
 
         # 2) Tela Cheia (mss)
@@ -766,14 +790,22 @@ class VozInPontoController(QMainWindow):
             short = title if len(title) <= 38 else title[:35] + "..."
             self.cmb_source.addItem(f"🪟 Janela: {short}", ("window", 0, hwnd))
 
-        # Seleciona webcam padrão salva
+        # Seleciona webcam padrão salva; se o índice salvo era uma IR Camera filtrada,
+        # seleciona automaticamente a primeira câmera RGB válida da lista!
         saved_type = self.config.get("video", {}).get("source_type", "webcam")
         saved_idx = int(self.config.get("video", {}).get("camera_index", 0))
+        matched = False
         for i in range(self.cmb_source.count()):
             data = self.cmb_source.itemData(i)
             if data and data[0] == saved_type and (saved_type != "webcam" or data[1] == saved_idx):
                 self.cmb_source.setCurrentIndex(i)
+                matched = True
                 break
+        if not matched and self.cmb_source.count() > 0:
+            self.cmb_source.setCurrentIndex(0)
+            first_data = self.cmb_source.itemData(0)
+            if first_data and first_data[0] == "webcam":
+                self.config.setdefault("video", {})["camera_index"] = int(first_data[1])
         self.cmb_source.blockSignals(False)
 
     # -------------------------------------------------------------------------
@@ -797,8 +829,8 @@ class VozInPontoController(QMainWindow):
         self.capturer = LocalVideoCapturer(
             source_type=str(vid_cfg.get("source_type", "webcam")),
             camera_index=int(vid_cfg.get("camera_index", 0)),
-            width=int(vid_cfg.get("capture_width", 1280)),
-            height=int(vid_cfg.get("capture_height", 720)),
+            width=int(vid_cfg.get("capture_width", 640)),
+            height=int(vid_cfg.get("capture_height", 480)),
             fps=int(vid_cfg.get("live_fps", 25)),
             on_frame=self._on_local_captured_rgb,
         )
@@ -819,15 +851,19 @@ class VozInPontoController(QMainWindow):
         """
         Recebe cada quadro RGB contíguo da instância ÚNICA de VideoCapture (via CAMERA_REGISTRY):
         1. Atualiza o QLabel do PiP espelhado localmente via QImage(...).copy() (zero tráfego de rede).
-        2. Envia Warm Stream contínuo leve (muted) ou Live Stream imediato (unmuted/no ar).
+        2. Em caso de ret==False ou frame.mean()==0, exibe status discreto centralizado ('Sem sinal no índice X').
+        3. Envia Warm Stream contínuo leve (muted) ou Live Stream imediato (unmuted/no ar).
         """
         try:
             import cv2  # type: ignore
             import numpy as np  # type: ignore
 
-            # 1) Self-Preview local espelhado (PiP) — sempre gera QImage com .copy()
+            diag_msg = self.capturer.get_diagnostic_message()
+            self.signals.pip_status_changed.emit(diag_msg)
+
+            # 1) Self-Preview local espelhado (PiP) — não espelha quando for aviso de diagnóstico
             pip_rgb = cv2.resize(frame_rgb, (320, 180), interpolation=cv2.INTER_LINEAR)
-            if self.capturer.source_type == "webcam":
+            if self.capturer.source_type == "webcam" and not diag_msg:
                 pip_rgb = cv2.flip(pip_rgb, 1)  # Espelhado horizontalmente
             pip_rgb = np.ascontiguousarray(pip_rgb)
             qimg = rgb_frame_to_qimage(pip_rgb)
@@ -920,6 +956,9 @@ class VozInPontoController(QMainWindow):
 
     def _on_local_preview_ui(self, img: QImage) -> None:
         self.canvas.set_local_pip_frame(img)
+
+    def _on_pip_status_ui(self, message: str) -> None:
+        self.canvas.set_pip_status(message)
 
     # -------------------------------------------------------------------------
     # Ações do Usuário (Microfone, Fila, Fonte, Loopback, Mini-Janela, Config)
