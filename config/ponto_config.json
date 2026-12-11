@@ -14,8 +14,8 @@
   "video": {
     "source_type": "webcam",
     "camera_index": 0,
-    "capture_width": 1280,
-    "capture_height": 720,
+    "capture_width": 640,
+    "capture_height": 480,
     "warm_fps": 6,
     "warm_jpeg_quality": 45,
     "live_fps": 25,
