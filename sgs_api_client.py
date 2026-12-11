@@ -13,7 +13,7 @@ Características:
     ``unidadeJurisdicionada``, ``exercicio`` e ``relator``, formatando texto rico para o CG 2.
   * HTTP 200 com corpo vazio -> mantém estado limpo sem erro (sem processo/sessão no momento).
   * HTTP 400 / 500 ou timeout -> emite sinal de alerta discreto para a barra de status.
-- Mapeamento automático de Cena do VozInCore -> ``tipoColegiado`` (``1ª Câmara``, ``2ª Câmara``, ``Pleno``).
+- Mapeamento automático de Cena do PlenárioTV Core -> ``tipoColegiado`` (``1ª Câmara``, ``2ª Câmara``, ``Pleno``).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ logger = logging.getLogger("vozin.sgs_api")
 DEFAULT_SGS_BASE_URL = "https://sistemasdesenv.tce.pe/meutceservice"
 SGS_ENDPOINT_PATH = "/api/public/sgs/consulta/processo-atual-pauta"
 
-# Mapeamento canônico das Cenas do VozInCore para o parâmetro tipoColegiado da API SGS
+# Mapeamento canônico das Cenas do PlenárioTV Core para o parâmetro tipoColegiado da API SGS
 SCENE_TO_COLEGIADO: Dict[str, str] = {
     "1ª Câmara": "1ª Câmara",
     "1a Câmara": "1ª Câmara",
@@ -46,7 +46,7 @@ SCENE_TO_COLEGIADO: Dict[str, str] = {
 
 
 def map_scene_to_colegiado(scene_name: str) -> str:
-    """Mapeia o nome da Cena selecionada no VozInCore para ``tipoColegiado`` aceito pelo SGS."""
+    """Mapeia o nome da Cena selecionada no PlenárioTV Core para ``tipoColegiado`` aceito pelo SGS."""
     cleaned = (scene_name or "").strip()
     if cleaned in SCENE_TO_COLEGIADO:
         return SCENE_TO_COLEGIADO[cleaned]
@@ -208,7 +208,7 @@ def fetch_processo_atual_sync(
     url = build_sgs_url(base_url, tipo_colegiado, data_sessao)
     headers = {
         "Accept": "application/json, text/plain, */*",
-        "User-Agent": "VozInCore-TCE-PE/2.0",
+        "User-Agent": "PlenarioTV-Core-TCE-PE/2.1",
     }
 
     status_code = 0

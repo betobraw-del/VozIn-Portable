@@ -1,30 +1,27 @@
 """
 vozin.overlay_engine — Motor de Composição Broadcast em Camadas (CG Studio & Overlay Engine).
 
-Gerencia e renderiza em tempo real as 5 camadas gráficas sobre o vídeo de Programa (16:9,
+Gerencia e renderiza em tempo real as 8 camadas gráficas sobre o vídeo de Programa (16:9,
 coordenadas virtuais normalizadas em 1920x1080):
-1. ``cg1``       — CG 1 (Identificação do Julgador / Orador)
-2. ``cg2``       — CG 2 (Pauta Geral / Processo SGS TCE-PE)
-3. ``selo``      — Selo / Logo Institucional PNG (estático ou sequência animada)
-4. ``relogio``   — Relógio (Hora Certa, atualizado em 1 Hz)
-5. ``cronometro``— Cronômetro de Sessão/Fala (HH:MM:SS, oculto por padrão, aparece ao iniciar,
-                   desaparece ao zerar, fica VERMELHO e continua contando ao ultrapassar limite)
-
-Inclui máquina de estados de animações de entrada/saída (Corte Seco, Fade, Slide L->R,
-Slide B->C, Wipe), atraso de texto (``text_delay_ms``), margens internas de segurança
-(``margin_top/bottom/left/right``) e tipografia rica com formatação mista via ``QTextDocument``.
+1. ``cg1``        — CG 1 (Identificação do Julgador / Orador)
+2. ``cg2``        — CG 2 (Pauta Geral / Processo SGS TCE-PE)
+3. ``colegiado``  — GC de Órgão Colegiado (perfis independentes: 1ª Câmara, 2ª Câmara, Pleno)
+4. ``selo``       — Selo / Logo Institucional PNG (estático ou sequência animada)
+5. ``png_slot_1`` — Camada PNG Sobreposta 1 (canal alfa, QR Code / aviso / selo, X/Y + Escala %)
+6. ``png_slot_2`` — Camada PNG Sobreposta 2 (canal alfa, QR Code / aviso / selo, X/Y + Escala %)
+7. ``relogio``    — Relógio (Hora Certa, atualizado em 1 Hz)
+8. ``cronometro`` — Cronômetro de Sessão/Fala (HH:MM:SS, oculto por padrão, aparece ao iniciar,
+                    desaparece ao zerar, fica VERMELHO e continua contando ao ultrapassar limite)
 """
 
 from __future__ import annotations
 
 import copy
 import logging
-import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from vozin.portable import get_asset_path
 
@@ -33,12 +30,28 @@ logger = logging.getLogger("vozin.overlay_engine")
 VIRTUAL_W = 1920
 VIRTUAL_H = 1080
 
-LAYER_ORDER = ["cg2", "cg1", "selo", "relogio", "cronometro"]
+LAYER_ORDER = [
+    "cg2",
+    "cg1",
+    "colegiado",
+    "selo",
+    "png_slot_1",
+    "png_slot_2",
+    "relogio",
+    "cronometro",
+]
+
+IMAGE_ONLY_LAYERS = {"selo", "png_slot_1", "png_slot_2"}
+PNG_SLOT_KEYS = ("png_slot_1", "png_slot_2")
+COLEGIADO_OPTIONS = ("1ª Câmara", "2ª Câmara", "Pleno")
 
 LAYER_DISPLAY_NAMES = {
     "cg1": "CG 1 (Julgador)",
     "cg2": "CG 2 (Pauta Geral)",
+    "colegiado": "GC Colegiado",
     "selo": "Selo / Logo PNG",
+    "png_slot_1": "PNG Sobreposto 1",
+    "png_slot_2": "PNG Sobreposto 2",
     "relogio": "Relógio (Hora Certa)",
     "cronometro": "Cronômetro",
 }
@@ -67,6 +80,7 @@ class OverlayLayerConfig:
     y: int = 820
     width: int = 860
     height: int = 120
+    scale_percent: int = 100        # Escala (%) usada principalmente nos slots PNG 1 e 2
 
     # Margens internas do texto (para nunca vazar de artes PNG importadas)
     margin_top: int = 14
@@ -92,7 +106,7 @@ class OverlayLayerConfig:
     # Fundo e Mídia
     bg_mode: str = "image"          # solid | none | image
     bg_color: str = "#0F172A"
-    bg_opacity: int = 220           # 0..255
+    bg_opacity: int = 220           # 0..255 (também controla opacidade geral nos slots PNG)
     image_path: str = ""            # PNG único, GIF/APNG ou pasta de sequência PNG
     sequence_fps: int = 25
 
@@ -108,8 +122,92 @@ class OverlayLayerConfig:
         return cls(**filtered)
 
 
+def default_colegiado_profiles() -> Dict[str, Dict[str, Any]]:
+    """Perfis padrão personalizáveis do GC Órgão Colegiado (1ª Câmara, 2ª Câmara e Pleno)."""
+    return {
+        "1ª Câmara": {
+            "text": "<b>1ª CÂMARA</b> • SESSÃO ORDINÁRIA",
+            "font_family": "Segoe UI",
+            "font_size": 30,
+            "font_color": "#FFFFFF",
+            "bold": True,
+            "italic": False,
+            "bg_mode": "solid",
+            "bg_color": "#0C4A6E",
+            "bg_opacity": 230,
+            "image_path": "",
+            "x": 390,
+            "y": 46,
+            "width": 560,
+            "height": 68,
+        },
+        "2ª Câmara": {
+            "text": "<b>2ª CÂMARA</b> • SESSÃO ORDINÁRIA",
+            "font_family": "Segoe UI",
+            "font_size": 30,
+            "font_color": "#FFFFFF",
+            "bold": True,
+            "italic": False,
+            "bg_mode": "solid",
+            "bg_color": "#1E3A5F",
+            "bg_opacity": 230,
+            "image_path": "",
+            "x": 390,
+            "y": 46,
+            "width": 560,
+            "height": 68,
+        },
+        "Pleno": {
+            "text": "<b>TRIBUNAL PLENO</b> • TCE-PE",
+            "font_family": "Segoe UI",
+            "font_size": 30,
+            "font_color": "#F8FAFC",
+            "bold": True,
+            "italic": False,
+            "bg_mode": "solid",
+            "bg_color": "#0F172A",
+            "bg_opacity": 235,
+            "image_path": "",
+            "x": 390,
+            "y": 46,
+            "width": 520,
+            "height": 68,
+        },
+    }
+
+
+def default_colegiado_config() -> Dict[str, Any]:
+    return {
+        "visible": True,
+        "active_option": "Pleno",
+        "profiles": default_colegiado_profiles(),
+    }
+
+
+def default_png_slots_config() -> Dict[str, Dict[str, Any]]:
+    return {
+        "png_slot_1": {
+            "visible": False,
+            "image_path": "",
+            "x": 1580,
+            "y": 640,
+            "scale_percent": 100,
+            "opacity": 255,
+        },
+        "png_slot_2": {
+            "visible": False,
+            "image_path": "",
+            "x": 1580,
+            "y": 360,
+            "scale_percent": 100,
+            "opacity": 255,
+        },
+    }
+
+
 def default_scene_layers() -> Dict[str, Dict[str, Any]]:
-    """Retorna o layout padrão de 5 camadas broadcast em 1920x1080."""
+    """Retorna o layout padrão de todas as camadas broadcast em 1920x1080."""
+    pleno_prof = default_colegiado_profiles()["Pleno"]
     return {
         "cg1": OverlayLayerConfig(
             key="cg1",
@@ -165,6 +263,35 @@ def default_scene_layers() -> Dict[str, Dict[str, Any]]:
             bg_opacity=230,
             image_path="assets/cg2_bar.png",
         ).to_dict(),
+        "colegiado": OverlayLayerConfig(
+            key="colegiado",
+            visible=True,
+            mode="MANUAL",
+            auto_duration_sec=0,
+            pinned=True,
+            x=pleno_prof["x"],
+            y=pleno_prof["y"],
+            width=pleno_prof["width"],
+            height=pleno_prof["height"],
+            margin_top=10,
+            margin_bottom=10,
+            margin_left=22,
+            margin_right=22,
+            anim_type="fade",
+            anim_duration_ms=300,
+            text_delay_ms=0,
+            font_family=pleno_prof["font_family"],
+            font_size=pleno_prof["font_size"],
+            font_color=pleno_prof["font_color"],
+            bold=pleno_prof["bold"],
+            italic=pleno_prof["italic"],
+            align_h="center",
+            align_v="middle",
+            bg_mode=pleno_prof["bg_mode"],
+            bg_color=pleno_prof["bg_color"],
+            bg_opacity=pleno_prof["bg_opacity"],
+            image_path=pleno_prof["image_path"],
+        ).to_dict(),
         "selo": OverlayLayerConfig(
             key="selo",
             visible=True,
@@ -184,8 +311,54 @@ def default_scene_layers() -> Dict[str, Dict[str, Any]]:
             text_delay_ms=0,
             bg_mode="image",
             bg_color="#000000",
-            bg_opacity=0,
+            bg_opacity=255,
             image_path="assets/selo_tcepe.png",
+        ).to_dict(),
+        "png_slot_1": OverlayLayerConfig(
+            key="png_slot_1",
+            visible=False,
+            mode="MANUAL",
+            auto_duration_sec=0,
+            pinned=True,
+            x=1580,
+            y=640,
+            width=260,
+            height=260,
+            scale_percent=100,
+            margin_top=0,
+            margin_bottom=0,
+            margin_left=0,
+            margin_right=0,
+            anim_type="fade",
+            anim_duration_ms=260,
+            text_delay_ms=0,
+            bg_mode="image",
+            bg_color="#000000",
+            bg_opacity=255,
+            image_path="",
+        ).to_dict(),
+        "png_slot_2": OverlayLayerConfig(
+            key="png_slot_2",
+            visible=False,
+            mode="MANUAL",
+            auto_duration_sec=0,
+            pinned=True,
+            x=1580,
+            y=360,
+            width=260,
+            height=260,
+            scale_percent=100,
+            margin_top=0,
+            margin_bottom=0,
+            margin_left=0,
+            margin_right=0,
+            anim_type="fade",
+            anim_duration_ms=260,
+            text_delay_ms=0,
+            bg_mode="image",
+            bg_color="#000000",
+            bg_opacity=255,
+            image_path="",
         ).to_dict(),
         "relogio": OverlayLayerConfig(
             key="relogio",
@@ -337,15 +510,22 @@ class SessionTimerController:
 class OverlayStateEngine:
     """
     Controlador lógico puro (independente de Qt) do CG Studio:
-    gerencia cenas, textos dinâmicos, animações, auto-ocultação, relógio 1Hz e cronômetro.
+    gerencia cenas, textos dinâmicos, animações, GC Colegiado (3 perfis), 2 slots PNG
+    com canal alfa, relógio 1Hz e cronômetro.
     """
 
-    def __init__(self, initial_layers: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
-        src = initial_layers or default_scene_layers()
+    def __init__(
+        self,
+        initial_layers: Optional[Dict[str, Dict[str, Any]]] = None,
+        colegiado_cfg: Optional[Dict[str, Any]] = None,
+        png_slots_cfg: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> None:
+        defaults = default_scene_layers()
+        src = initial_layers or defaults
         self.layers: Dict[str, OverlayLayerConfig] = {}
         self.runtime: Dict[str, LayerAnimRuntime] = {}
         for key in LAYER_ORDER:
-            cfg = OverlayLayerConfig.from_dict(key, src.get(key, default_scene_layers()[key]))
+            cfg = OverlayLayerConfig.from_dict(key, src.get(key, defaults[key]))
             self.layers[key] = cfg
             rt = LayerAnimRuntime()
             if cfg.visible:
@@ -361,9 +541,25 @@ class OverlayStateEngine:
         self._last_clock_sec: int = -1
         self.timer = SessionTimerController(limit_seconds=300)
 
+        # Perfis do GC Órgão Colegiado (1ª Câmara, 2ª Câmara, Pleno)
+        self.colegiado_profiles: Dict[str, Dict[str, Any]] = default_colegiado_profiles()
+        self.colegiado_active_option: str = "Pleno"
+        if colegiado_cfg:
+            self.load_colegiado_config(colegiado_cfg)
+        else:
+            self.select_colegiado_option("Pleno", immediate=True)
+
+        # Slots independentes de PNG sobreposto (PNG 1 e PNG 2)
+        if png_slots_cfg:
+            self.load_png_slots_config(png_slots_cfg)
+
     def load_scene_layers(self, layers_dict: Dict[str, Dict[str, Any]]) -> None:
         defaults = default_scene_layers()
+        # Preserva estado global dos 2 slots PNG e do GC Colegiado (persistidos à parte)
+        keep_keys = set(PNG_SLOT_KEYS) | {"colegiado"}
         for key in LAYER_ORDER:
+            if key in keep_keys:
+                continue
             cfg = OverlayLayerConfig.from_dict(key, layers_dict.get(key, defaults[key]))
             self.layers[key] = cfg
             if key == "cronometro":
@@ -372,6 +568,109 @@ class OverlayStateEngine:
 
     def export_scene_layers(self) -> Dict[str, Dict[str, Any]]:
         return {k: copy.deepcopy(self.layers[k].to_dict()) for k in LAYER_ORDER}
+
+    # --- GC Órgão Colegiado (1ª Câmara / 2ª Câmara / Pleno) ---
+
+    def load_colegiado_config(self, cfg: Dict[str, Any]) -> None:
+        defaults = default_colegiado_profiles()
+        incoming_profiles = cfg.get("profiles", {}) if isinstance(cfg, dict) else {}
+        for opt in COLEGIADO_OPTIONS:
+            merged = copy.deepcopy(defaults[opt])
+            if isinstance(incoming_profiles.get(opt), dict):
+                merged.update(incoming_profiles[opt])
+            self.colegiado_profiles[opt] = merged
+
+        opt = str(cfg.get("active_option", "Pleno"))
+        if opt not in COLEGIADO_OPTIONS:
+            opt = "Pleno"
+        self.select_colegiado_option(opt, immediate=True)
+        visible = bool(cfg.get("visible", True))
+        self.set_layer_visible("colegiado", visible, immediate=True)
+
+    def export_colegiado_config(self) -> Dict[str, Any]:
+        self.sync_active_colegiado_from_layer()
+        return {
+            "visible": bool(self.layers["colegiado"].visible),
+            "active_option": self.colegiado_active_option,
+            "profiles": copy.deepcopy(self.colegiado_profiles),
+        }
+
+    def select_colegiado_option(self, option_name: str, immediate: bool = False) -> Dict[str, Any]:
+        if option_name not in self.colegiado_profiles:
+            option_name = "Pleno"
+        self.colegiado_active_option = option_name
+        prof = self.colegiado_profiles[option_name]
+        layer = self.layers["colegiado"]
+        layer.font_family = str(prof.get("font_family", "Segoe UI"))
+        layer.font_size = int(prof.get("font_size", 30))
+        layer.font_color = str(prof.get("font_color", "#FFFFFF"))
+        layer.bold = bool(prof.get("bold", True))
+        layer.italic = bool(prof.get("italic", False))
+        layer.bg_mode = str(prof.get("bg_mode", "solid"))
+        layer.bg_color = str(prof.get("bg_color", "#0F172A"))
+        layer.bg_opacity = int(prof.get("bg_opacity", 230))
+        layer.image_path = str(prof.get("image_path", ""))
+        layer.x = int(prof.get("x", 390))
+        layer.y = int(prof.get("y", 46))
+        layer.width = int(prof.get("width", 540))
+        layer.height = int(prof.get("height", 68))
+        if immediate and layer.visible:
+            self.set_layer_visible("colegiado", True, immediate=True)
+        return prof
+
+    def update_active_colegiado_profile(self, **kwargs: Any) -> None:
+        prof = self.colegiado_profiles[self.colegiado_active_option]
+        prof.update(kwargs)
+        self.select_colegiado_option(self.colegiado_active_option)
+
+    def sync_active_colegiado_from_layer(self) -> None:
+        """Sincroniza coordenadas/estilos editados ou arrastados no Monitor para o perfil ativo."""
+        layer = self.layers["colegiado"]
+        prof = self.colegiado_profiles[self.colegiado_active_option]
+        prof["x"] = int(layer.x)
+        prof["y"] = int(layer.y)
+        prof["width"] = int(layer.width)
+        prof["height"] = int(layer.height)
+        prof["font_family"] = layer.font_family
+        prof["font_size"] = int(layer.font_size)
+        prof["font_color"] = layer.font_color
+        prof["bold"] = bool(layer.bold)
+        prof["italic"] = bool(layer.italic)
+        prof["bg_mode"] = layer.bg_mode
+        prof["bg_color"] = layer.bg_color
+        prof["bg_opacity"] = int(layer.bg_opacity)
+        prof["image_path"] = layer.image_path
+
+    # --- 2 Slots Independentes de Imagem PNG Sobreposta ---
+
+    def load_png_slots_config(self, cfg: Dict[str, Dict[str, Any]]) -> None:
+        defaults = default_png_slots_config()
+        for slot_key in PNG_SLOT_KEYS:
+            slot = copy.deepcopy(defaults[slot_key])
+            if isinstance(cfg.get(slot_key), dict):
+                slot.update(cfg[slot_key])
+            layer = self.layers[slot_key]
+            layer.image_path = str(slot.get("image_path", ""))
+            layer.x = int(slot.get("x", layer.x))
+            layer.y = int(slot.get("y", layer.y))
+            layer.scale_percent = max(10, min(300, int(slot.get("scale_percent", 100))))
+            layer.bg_opacity = max(0, min(255, int(slot.get("opacity", 255))))
+            layer.bg_mode = "image"
+            self.set_layer_visible(slot_key, bool(slot.get("visible", False)), immediate=True)
+
+    def export_png_slots_config(self) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        for slot_key in PNG_SLOT_KEYS:
+            layer = self.layers[slot_key]
+            out[slot_key] = {
+                "visible": bool(layer.visible),
+                "image_path": layer.image_path,
+                "x": int(layer.x),
+                "y": int(layer.y),
+                "scale_percent": int(layer.scale_percent),
+                "opacity": int(layer.bg_opacity),
+            }
+        return out
 
     def set_layer_visible(self, key: str, visible: bool, immediate: bool = False, now: Optional[float] = None) -> None:
         ts = now if now is not None else time.monotonic()
@@ -429,6 +728,8 @@ class OverlayStateEngine:
             return self.cg1_text
         if key == "cg2":
             return self.cg2_text
+        if key == "colegiado":
+            return str(self.colegiado_profiles[self.colegiado_active_option].get("text", ""))
         if key == "relogio":
             return self.clock_text
         if key == "cronometro":
@@ -439,13 +740,11 @@ class OverlayStateEngine:
         """Avança relógio (1 Hz), sincronização de cronômetro, animações e auto-ocultação."""
         ts = now if now is not None else time.monotonic()
 
-        # Atualização do Relógio em 1 Hz
         sec_int = int(time.time())
         if sec_int != self._last_clock_sec:
             self._last_clock_sec = sec_int
             self.clock_text = datetime.now().strftime("%H:%M:%S")
 
-        # Sincroniza visibilidade do Cronômetro com seu controlador
         cron_cfg = self.layers["cronometro"]
         if cron_cfg.visible != self.timer.visible:
             self.set_layer_visible("cronometro", self.timer.visible, now=ts)
@@ -469,7 +768,6 @@ class OverlayStateEngine:
             elif rt.phase == "VISIBLE":
                 rt.bg_progress = 1.0
                 rt.text_progress = 1.0
-                # Auto-ocultação no modo AUTO quando não fixado na tela
                 if (
                     cfg.mode == "AUTO"
                     and not cfg.pinned
@@ -496,7 +794,6 @@ class OverlayStateEngine:
         for key in reversed(LAYER_ORDER):
             cfg = self.layers[key]
             rt = self.runtime[key]
-            # Permite selecionar camadas visíveis (ou em animação)
             if rt.phase == "HIDDEN" and not cfg.visible:
                 continue
             if cfg.x <= vx <= (cfg.x + cfg.width) and cfg.y <= vy <= (cfg.y + cfg.height):
@@ -505,11 +802,11 @@ class OverlayStateEngine:
 
 
 # =============================================================================
-# Compositor Gráfico Qt6 (QPainter + QTextDocument + Sequência PNG Animada)
+# Compositor Gráfico Qt6 (QPainter + QTextDocument + PNG Alfa / Sequência Animada)
 # =============================================================================
 
 class _MediaAssetCache:
-    """Cache inteligente de imagens PNG únicas e sequências PNG/GIF animadas."""
+    """Cache inteligente de imagens PNG (com canal alfa) e sequências PNG/GIF animadas."""
 
     def __init__(self) -> None:
         self._single_cache: Dict[str, Any] = {}
@@ -529,7 +826,6 @@ class _MediaAssetCache:
         key = str(resolved)
         ts = now if now is not None else time.monotonic()
 
-        # Caso 1: Diretório contendo sequência de PNGs animados
         if resolved.is_dir():
             frames = self._seq_cache.get(key)
             if frames is None:
@@ -545,7 +841,6 @@ class _MediaAssetCache:
             idx = int(ts * max(1, fps)) % len(frames)
             return frames[idx]
 
-        # Caso 2: Arquivo de imagem (PNG estático ou GIF/APNG/WebP animado)
         if not resolved.exists():
             return None
 
@@ -599,7 +894,7 @@ class QtOverlayCompositor:
         Se ``draw_guides=True`` (no Monitor do Editor), desenha moldura de seleção e margens internas.
         """
         from PySide6.QtCore import QRectF, Qt
-        from PySide6.QtGui import QColor, QFont, QPainter, QPen, QTextDocument, QTextOption
+        from PySide6.QtGui import QColor, QFont, QPainter, QTextDocument, QTextOption
 
         ts = now if now is not None else time.monotonic()
         self.engine.step(ts)
@@ -623,9 +918,27 @@ class QtOverlayCompositor:
                 continue
 
             painter.save()
+
+            # Slots PNG independentes: escala proporcional (%) preservando canal alfa
+            if key in PNG_SLOT_KEYS:
+                img = self.media_cache.get_frame(cfg.image_path, cfg.sequence_fps, now=ts) if cfg.image_path else None
+                if img is not None and not img.isNull():
+                    scale = max(0.1, min(3.0, cfg.scale_percent / 100.0))
+                    cfg.width = max(16, int(round(img.width() * scale)))
+                    cfg.height = max(16, int(round(img.height() * scale)))
+                    base_rect = QRectF(cfg.x, cfg.y, cfg.width, cfg.height)
+                    alpha_factor = max(0.0, min(1.0, cfg.bg_opacity / 255.0))
+                    painter.setOpacity(rt.bg_progress * alpha_factor)
+                    painter.drawImage(base_rect, img)
+                elif draw_guides and selected_layer == key:
+                    self._draw_selection_box(painter, cfg, inactive=True)
+                painter.restore()
+                if draw_guides and selected_layer == key and img is not None:
+                    self._draw_selection_box(painter, cfg, inactive=False)
+                continue
+
             base_rect = QRectF(cfg.x, cfg.y, max(10, cfg.width), max(10, cfg.height))
 
-            # Aplica transformação da animação escolhida
             anim = cfg.anim_type
             p_bg = rt.bg_progress
             p_txt = rt.text_progress
@@ -644,7 +957,7 @@ class QtOverlayCompositor:
                 clip_w = base_rect.width() * p_bg
                 painter.setClipRect(QRectF(base_rect.x(), base_rect.y(), clip_w, base_rect.height()))
 
-            # 1) Desenho de Fundo / Mídia PNG / Sequência Animada
+            # 1) Fundo / Mídia PNG / Sequência Animada
             if cfg.bg_mode == "solid":
                 c = QColor(cfg.bg_color)
                 c.setAlpha(max(0, min(255, int(cfg.bg_opacity))))
@@ -655,17 +968,16 @@ class QtOverlayCompositor:
                 img = self.media_cache.get_frame(cfg.image_path, cfg.sequence_fps, now=ts)
                 if img is not None:
                     painter.drawImage(base_rect, img)
-                elif key != "selo":
-                    # Fallback elegante caso PNG customizado ainda não exista
+                elif key not in IMAGE_ONLY_LAYERS:
                     c = QColor(cfg.bg_color)
                     c.setAlpha(max(0, min(255, int(cfg.bg_opacity))))
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(c)
                     painter.drawRoundedRect(base_rect, 12.0, 12.0)
 
-            # 2) Desenho de Texto Rico com Clipping Estrito nas Margens Internas
+            # 2) Texto Rico com Clipping Estrito nas Margens Internas
             text_val = self.engine.get_layer_text(key, now=ts)
-            if key != "selo" and text_val and p_txt > 0.01:
+            if key not in IMAGE_ONLY_LAYERS and text_val and p_txt > 0.01:
                 inner_x = cfg.x + max(0, cfg.margin_left)
                 inner_y = cfg.y + max(0, cfg.margin_top)
                 inner_w = max(10, cfg.width - max(0, cfg.margin_left) - max(0, cfg.margin_right))
@@ -673,12 +985,10 @@ class QtOverlayCompositor:
                 inner_rect = QRectF(inner_x, inner_y, inner_w, inner_h)
 
                 painter.save()
-                # Se anim != none, aplica opacidade/atraso independente do texto
                 if anim != "none":
                     painter.setOpacity(painter.opacity() * p_txt)
                 painter.setClipRect(inner_rect)
 
-                # Cor da fonte (Cronômetro muda automaticamente para VERMELHO ao exceder limite!)
                 font_color = cfg.font_color
                 if key == "cronometro" and self.engine.timer.is_overtime(ts):
                     font_color = "#FF3B30"
@@ -704,7 +1014,6 @@ class QtOverlayCompositor:
                 opt.setWrapMode(QTextOption.WrapMode.WordWrap)
                 doc.setDefaultTextOption(opt)
 
-                # Preserva quebras de linha e permite formatação rica mista (<b>, <i>, <s>, <span>)
                 html_body = text_val.replace("\n", "<br>")
                 doc.setHtml(
                     f"<div style='color:{font_color}; line-height:115%;'>{html_body}</div>"
@@ -724,7 +1033,6 @@ class QtOverlayCompositor:
 
             painter.restore()
 
-            # Moldura interativa no Editor Visual de CG (apenas na prévia do Core, nunca na saída)
             if draw_guides and selected_layer == key:
                 self._draw_selection_box(painter, cfg, inactive=False)
 
@@ -743,8 +1051,7 @@ class QtOverlayCompositor:
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
 
-        # Caixa de margem interna do texto (guia verde pontilhada)
-        if cfg.key != "selo":
+        if cfg.key not in IMAGE_ONLY_LAYERS:
             inner = QRectF(
                 cfg.x + cfg.margin_left,
                 cfg.y + cfg.margin_top,
@@ -754,11 +1061,10 @@ class QtOverlayCompositor:
             painter.setPen(QPen(QColor(46, 204, 113, 180), 2, Qt.PenStyle.DotLine))
             painter.drawRect(inner)
 
-        # Etiqueta de coordenadas (X, Y)
         tag = f"{LAYER_DISPLAY_NAMES.get(cfg.key, cfg.key)} ({cfg.x}, {cfg.y})"
         font = QFont("Segoe UI", 18, QFont.Weight.Bold)
         painter.setFont(font)
-        label_rect = QRectF(cfg.x, max(4, cfg.y - 34), 460, 30)
+        label_rect = QRectF(cfg.x, max(4, cfg.y - 34), 480, 30)
         painter.fillRect(label_rect, QColor(12, 18, 30, 210))
         painter.setPen(pen_color)
         painter.drawText(label_rect.adjusted(8, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, tag)

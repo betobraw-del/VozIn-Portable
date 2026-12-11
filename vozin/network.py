@@ -1,13 +1,13 @@
 """
 vozin.network — Protocolo de Rede UDP de Baixíssima Latência, Auto-Discovery e Failover.
 
-Portas UDP padronizadas da Suíte VozIn:
+Portas UDP padronizadas da Suíte PlenárioTV:
 - ``5000``: Auto-Discovery contínuo (``ONDE_ESTA_O_SERVIDOR`` <-> ``SERVIDOR_AQUI``)
 - ``5001``: Controle & Sincronização de Estado Core <-> Ponto (JSON leve)
 - ``5002``: Failover Heartbeat & Sync Principal <-> Colab (timeout > 2.0s ativa failover)
-- ``5003``: Ingestão de Vídeo Fragmentado UDP (VozInPonto Warm/Live Stream -> VozInCore)
-- ``5004``: Retorno de Vídeo de Programa UDP (VozInCore -> VozInPonto)
-- ``5005``: Áudio Loopback WASAPI do PC (VozInPonto -> VozInCore, somente com mic LIGADO)
+- ``5003``: Ingestão de Vídeo Fragmentado UDP (PlenárioTV Cliente Warm/Live Stream -> PlenárioTV Core)
+- ``5004``: Retorno de Vídeo de Programa UDP (PlenárioTV Core -> PlenárioTV Cliente)
+- ``5005``: Áudio Loopback WASAPI do PC (PlenárioTV Cliente -> PlenárioTV Core, somente com mic LIGADO)
 """
 
 from __future__ import annotations
@@ -315,15 +315,15 @@ class CoreFailoverManager:
 
 
 # =============================================================================
-# Servidor de Rede do VozInCore (Discovery 5000 + Control 5001 + Video 5003/5004 + Audio 5005)
+# Servidor de Rede do PlenárioTV Core (Discovery 5000 + Control 5001 + Video 5003/5004 + Audio 5005)
 # =============================================================================
 
 class CoreNetworkServer:
     """
-    Gerencia todas as sockets UDP do VozInCore em threads isoladas:
+    Gerencia todas as sockets UDP do PlenárioTV Core em threads isoladas:
     - Responde ``ONDE_ESTA_O_SERVIDOR`` na porta 5000 (apenas quando for autoridade ativa).
     - Recebe comandos ``MIC_TOGGLE``, ``FLOOR_TOGGLE`` e ``HEARTBEAT`` na porta 5001.
-    - Recebe Warm/Live streams de vídeo das estações VozInPonto na porta 5003.
+    - Recebe Warm/Live streams de vídeo das estações PlenárioTV Cliente na porta 5003.
     - Envia stream de retorno do Programa para todas as estações conectadas na porta 5004.
     - Recebe áudio loopback WASAPI na porta 5005 (opcional para mix/monitoração local).
     """
@@ -492,7 +492,7 @@ class CoreNetworkServer:
                     logger.debug("Erro ao processar comando cliente %s: %s", cmd, exc)
 
     def send_state_to_client(self, channel: int, payload: Dict[str, Any]) -> None:
-        """Envia atualização de estado (mic_on, fila, modo warm/live) a um VozInPonto."""
+        """Envia atualização de estado (mic_on, fila, modo warm/live) a um PlenárioTV Cliente."""
         if not self._active_authority or not self._ctrl_sock:
             return
         with self._lock:
@@ -509,7 +509,7 @@ class CoreNetworkServer:
             pass
 
     def broadcast_program_frame(self, jpeg_bytes: bytes) -> None:
-        """Distribui quadro do Programa para todos os terminais VozInPonto conectados."""
+        """Distribui quadro do Programa para todos os terminais PlenárioTV Cliente conectados."""
         if not self._active_authority or not self._vid_out_sock or not jpeg_bytes:
             return
         now = time.monotonic()
@@ -568,14 +568,14 @@ class CoreNetworkServer:
 
 
 # =============================================================================
-# Cliente de Rede do VozInPonto (Auto-Discovery 5000 + Reconexão Automática)
+# Cliente de Rede do PlenárioTV Cliente (Auto-Discovery 5000 + Reconexão Automática)
 # =============================================================================
 
 class PontoNetworkClient:
     """
-    Cliente UDP resiliente do VozInPonto:
+    Cliente UDP resiliente do PlenárioTV Cliente:
     - Envia broadcast ``ONDE_ESTA_O_SERVIDOR`` continuamente na porta 5000 enquanto
-      desconectado (pode abrir antes ou depois do VozInCore e sobrevive a failover!).
+      desconectado (pode abrir antes ou depois do PlenárioTV Core e sobrevive a failover!).
     - Envia heartbeats periódicos na porta 5001 e detecta queda do Core (> 3.5s) para
       reiniciar a descoberta automaticamente.
     - Envia Warm/Live stream de vídeo para a porta 5003 do Core descoberto.
@@ -644,7 +644,7 @@ class PontoNetworkClient:
         except OSError:
             pass
         self._ret_sock.settimeout(0.5)
-        # Usa porta efêmera para permitir múltiplas instâncias VozInPonto no mesmo host em testes
+        # Usa porta efêmera para permitir múltiplas instâncias PlenárioTV Cliente no mesmo host em testes
         self._ret_sock.bind(("", 0))
         self._ret_local_port = self._ret_sock.getsockname()[1]
 
@@ -700,7 +700,7 @@ class PontoNetworkClient:
         self._send_control("FLOOR_TOGGLE")
 
     def send_video_frame(self, jpeg_bytes: bytes, is_live: bool = False) -> None:
-        """Envia quadro de vídeo (Warm Stream ou Live Stream) para o VozInCore via UDP."""
+        """Envia quadro de vídeo (Warm Stream ou Live Stream) para o PlenárioTV Core via UDP."""
         if not self._connected or not self._tx_sock or not self._server_ip or not jpeg_bytes:
             return
         self._frame_seq = (self._frame_seq + 1) & 0xFFFF
@@ -731,7 +731,7 @@ class PontoNetworkClient:
             now = time.monotonic()
 
             if self._connected and (now - self._last_server_rx) > 3.5:
-                logger.warning("Conexão perdida com VozInCore (%s). Reiniciando auto-discovery...", self._server_ip)
+                logger.warning("Conexão perdida com PlenárioTV Core (%s). Reiniciando auto-discovery...", self._server_ip)
                 self._set_connected(False, "", "Reconectando...")
 
             if not self._connected:

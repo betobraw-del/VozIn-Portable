@@ -1,9 +1,9 @@
 """
-VozInCore.py — Servidor Central / Mesa de Corte e Gerador de Caracteres Broadcast (TCE-PE).
+VozInCore.py — PlenárioTV Core (Servidor Central / Mesa de Corte e Gerador de Caracteres Broadcast — TCE-PE).
 
 Aplicação 100% Portable (sem instalação, sem escrita no Registro do Windows), construída em
-PySide6 (Qt6) com separação estrita entre GUI, threads de rede UDP/OSC, API SGS assíncrona
-e pipeline de vídeo/CG em tempo real.
+PySide6 (Qt6) com separação estrita entre GUI, threads de rede UDP/OSC, API SGS assíncrona,
+captura nativa QtMultimedia e pipeline de vídeo/CG em tempo real.
 """
 
 from __future__ import annotations
@@ -72,12 +72,16 @@ from vozin.network import CoreFailoverManager, CoreNetworkServer, get_local_ip
 from vozin.osc_xr16 import XR16Client
 from vozin.overlay_engine import (
     ANIM_TYPES,
+    COLEGIADO_OPTIONS,
     LAYER_DISPLAY_NAMES,
     LAYER_ORDER,
+    PNG_SLOT_KEYS,
     VIRTUAL_H,
     VIRTUAL_W,
     OverlayStateEngine,
     QtOverlayCompositor,
+    default_colegiado_config,
+    default_png_slots_config,
     default_scene_layers,
 )
 from vozin.portable import (
@@ -100,11 +104,12 @@ from vozin.video_pipeline import (
     bgr_to_contiguous_rgb,
     enumerate_webcams,
     make_placeholder_frame,
+    qimage_to_rgb_numpy,
     rgb_frame_to_qimage,
 )
 from vozin.win32_native import Win32NativeBridge
 
-logger = logging.getLogger("VozInCore")
+logger = logging.getLogger("PlenarioTV_Core")
 
 
 # =============================================================================
@@ -122,7 +127,7 @@ def build_default_core_config() -> Dict[str, Any]:
         "role": "Principal",
         "active_scene": "Pleno",
         "mode": "AUTO",
-        "local_camera_index": 0,
+        "local_camera_name": "",
         "output_width": 1280,
         "output_height": 720,
         "output_fps": 25,
@@ -149,9 +154,9 @@ def build_default_core_config() -> Dict[str, Any]:
             "mjpeg_enabled": True,
             "mjpeg_port": 8080,
             "rtsp_enabled": False,
-            "rtsp_url": "rtsp://127.0.0.1:8554/vozin",
+            "rtsp_url": "rtsp://127.0.0.1:8554/plenariotv",
             "ndi_enabled": False,
-            "ndi_name": "VozInCore Broadcast (TCE-PE)",
+            "ndi_name": "PlenárioTV Core Broadcast (TCE-PE)",
         },
         "sgs_api": {
             "base_url": DEFAULT_SGS_BASE_URL,
@@ -162,6 +167,8 @@ def build_default_core_config() -> Dict[str, Any]:
         },
         "timer": {"limit_minutes": 5, "limit_seconds": 0},
         "ptz": PTZImageSettings().to_dict(),
+        "colegiado_gc": default_colegiado_config(),
+        "png_overlays": default_png_slots_config(),
         "channels": [
             {"channel": i, "name": f"Bancada {i:02d}", "subtitle": "TCE-PE", "cg1_custom_text": ""}
             for i in range(1, 12)
@@ -378,7 +385,7 @@ class ProgramMonitorWidget(QWidget):
         self.setStyleSheet("background-color:#080A0F;")
 
         # QLabel de exibição do Monitor PGM com tamanho mínimo > 0 e setScaledContents(True)
-        self.lbl_monitor = QLabel("VOZINCORE • INICIALIZANDO MONITOR...", self)
+        self.lbl_monitor = QLabel("PLENÁRIOTV CORE • INICIALIZANDO MONITOR...", self)
         self.lbl_monitor.setMinimumSize(320, 180)
         self.lbl_monitor.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_monitor.setScaledContents(True)
@@ -577,18 +584,18 @@ class EditChannelDialog(QDialog):
 
 
 # =============================================================================
-# Janela Principal — VozInCore
+# Janela Principal — PlenárioTV Core
 # =============================================================================
 
-class VozInCoreWindow(QMainWindow):
+class PlenarioTVCoreWindow(QMainWindow):
     def __init__(self, app: QApplication) -> None:
         super().__init__()
         self._app = app
         self.config = load_json_config("core_config.json", build_default_core_config())
 
-        self.setWindowTitle("VozInCore — Mesa de Corte & CG Broadcast (TCE-PE)")
-        self.setWindowIcon(create_vector_app_icon("#00A8E8", "VC"))
-        self.resize(1460, 890)
+        self.setWindowTitle("PlenárioTV Core — Mesa de Corte & CG Broadcast (TCE-PE)")
+        self.setWindowIcon(create_vector_app_icon("#00A8E8", "TV"))
+        self.resize(1480, 900)
 
         # Estado de Vídeo e Motores Lógicos
         self.out_w = int(self.config.get("output_width", 1280))
@@ -610,20 +617,26 @@ class VozInCoreWindow(QMainWindow):
             .get(active_scene, {})
             .get("layers", default_scene_layers())
         )
-        self.overlay_engine = OverlayStateEngine(scene_layers)
+        self.overlay_engine = OverlayStateEngine(
+            initial_layers=scene_layers,
+            colegiado_cfg=self.config.get("colegiado_gc", default_colegiado_config()),
+            png_slots_cfg=self.config.get("png_overlays", default_png_slots_config()),
+        )
         t_cfg = self.config.get("timer", {})
         self.overlay_engine.timer.set_limit(
             int(t_cfg.get("limit_minutes", 5)), int(t_cfg.get("limit_seconds", 0))
         )
         self.compositor = QtOverlayCompositor(self.overlay_engine)
 
-        # Buffers de vídeo RGB contíguos recebidos das bancadas VozInPonto (Warm Stream -> corte <100ms!)
+        # Buffers de vídeo recebidos das estações PlenárioTV Cliente e da QCamera local
         self._frame_lock = threading.Lock()
         self._channel_frames_rgb: Dict[int, Any] = {}
+        self._local_qimage: Optional[QImage] = None
         self._local_frame_rgb = None
         self._last_program_channel: int = -1
         self._selected_cg_layer: str = "cg1"
         self._updating_studio_ui: bool = False
+        self._updating_extra_ui: bool = False
         self._sgs_worker: Optional[SgsFetchWorker] = None
 
         # Ponte de sinais thread-safe
@@ -640,13 +653,16 @@ class VozInCoreWindow(QMainWindow):
         self.virtual_cam = VirtualCamOutput(self.out_w, self.out_h, self.out_fps)
         self.mjpeg_server = MjpegStreamServer(int(self.config["outputs"].get("mjpeg_port", 8080)))
         self.rtsp_output = RtspFfmpegOutput(self.out_w, self.out_h, self.out_fps)
-        self.ndi_output = NdiStreamOutput(self.config["outputs"].get("ndi_name", "VozInCore Broadcast (TCE-PE)"))
+        self.ndi_output = NdiStreamOutput(
+            self.config["outputs"].get("ndi_name", "PlenárioTV Core Broadcast (TCE-PE)")
+        )
 
         # Construção da Interface Gráfica
         self._build_ui()
         self._load_scene_into_ui(active_scene)
+        self._sync_extra_overlays_ui()
 
-        # Inicialização de Captura Local, OSC XR16, Rede UDP e Failover
+        # Inicialização de Captura Local (QtMultimedia), OSC XR16, Rede UDP e Failover
         self._init_subsystems()
 
         # Timers Qt (Render de Programa ~25-30fps, Atualização da Lista Dinâmica ~12Hz, Polling SGS)
@@ -688,7 +704,7 @@ class VozInCoreWindow(QMainWindow):
         # 1) BARRA SUPERIOR
         root.addWidget(self._build_top_bar())
 
-        # 2) CORPO PRINCIPAL (Splitter Vertical: Área Monitor+Canais / Painel 4 Abas)
+        # 2) CORPO PRINCIPAL (Splitter Vertical: Área Monitor+Canais / Painel de Abas)
         main_vsplit = QSplitter(Qt.Orientation.Vertical)
         main_vsplit.setHandleWidth(4)
 
@@ -709,7 +725,27 @@ class VozInCoreWindow(QMainWindow):
         lbl_mon.setStyleSheet("font-weight:700; color:#7CC6FE;")
         mon_hdr.addWidget(lbl_mon)
         mon_hdr.addStretch()
-        self.chk_show_guides = QCheckBox("Guias de Edição CG")
+
+        # Botões rápidos sempre visíveis na tela para PNG 1, PNG 2 e GC Colegiado
+        self.btn_quick_col = QPushButton("🏛 GC Colegiado")
+        self.btn_quick_col.setCheckable(True)
+        self.btn_quick_col.setToolTip("Ativar / Desativar GC de Órgão Colegiado no vídeo")
+        self.btn_quick_col.toggled.connect(self._on_colegiado_visibility_toggled)
+        mon_hdr.addWidget(self.btn_quick_col)
+
+        self.btn_quick_png1 = QPushButton("🖼 PNG 1")
+        self.btn_quick_png1.setCheckable(True)
+        self.btn_quick_png1.setToolTip("Ligar / Desligar Camada PNG Sobreposta 1")
+        self.btn_quick_png1.toggled.connect(lambda c: self._on_png_slot_visibility_toggled("png_slot_1", c))
+        mon_hdr.addWidget(self.btn_quick_png1)
+
+        self.btn_quick_png2 = QPushButton("🖼 PNG 2")
+        self.btn_quick_png2.setCheckable(True)
+        self.btn_quick_png2.setToolTip("Ligar / Desligar Camada PNG Sobreposta 2")
+        self.btn_quick_png2.toggled.connect(lambda c: self._on_png_slot_visibility_toggled("png_slot_2", c))
+        mon_hdr.addWidget(self.btn_quick_png2)
+
+        self.chk_show_guides = QCheckBox("Guias CG")
         self.chk_show_guides.setChecked(True)
         self.chk_show_guides.toggled.connect(self._on_toggle_guides)
         mon_hdr.addWidget(self.chk_show_guides)
@@ -727,7 +763,7 @@ class VozInCoreWindow(QMainWindow):
 
         main_vsplit.addWidget(upper_widget)
 
-        # 3) PAINEL INFERIOR EM 4 ABAS (QTabWidget)
+        # 3) PAINEL INFERIOR EM ABAS (QTabWidget)
         tabs_wrapper = QWidget()
         tabs_layout = QVBoxLayout(tabs_wrapper)
         tabs_layout.setContentsMargins(10, 4, 10, 8)
@@ -735,19 +771,20 @@ class VozInCoreWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_tab_ptz(), "🎛️ Controles PTZ")
         self.tabs.addTab(self._build_tab_cg_studio(), "🎨 Overlay / CG Studio")
+        self.tabs.addTab(self._build_tab_png_colegiado(), "🖼️ PNGs & GC Colegiado")
         self.tabs.addTab(self._build_tab_outputs(), "🔌 Integrações & Saídas")
         self.tabs.addTab(self._build_tab_sgs_timer(), "⏱️ CG 2, API Pauta & Cronômetro")
         tabs_layout.addWidget(self.tabs)
 
         main_vsplit.addWidget(tabs_wrapper)
-        main_vsplit.setStretchFactor(0, 62)
-        main_vsplit.setStretchFactor(1, 38)
+        main_vsplit.setStretchFactor(0, 60)
+        main_vsplit.setStretchFactor(1, 40)
         root.addWidget(main_vsplit, stretch=1)
 
         # Barra de Status
         sb = QStatusBar()
         self.setStatusBar(sb)
-        sb.showMessage(f"VozInCore Portable pronto • IP Local: {get_local_ip()}")
+        sb.showMessage(f"PlenárioTV Core Portable pronto • IP Local: {get_local_ip()}")
 
     def _build_top_bar(self) -> QFrame:
         bar = QFrame()
@@ -757,7 +794,7 @@ class VozInCoreWindow(QMainWindow):
         h.setContentsMargins(14, 6, 14, 6)
         h.setSpacing(10)
 
-        brand = QLabel("VOZIN CORE")
+        brand = QLabel("PLENÁRIOTV CORE")
         brand.setStyleSheet("font-size:15px; font-weight:800; color:#38BDF8; letter-spacing:1px;")
         h.addWidget(brand)
 
@@ -1136,7 +1173,172 @@ class VozInCoreWindow(QMainWindow):
         return scroll
 
     # -------------------------------------------------------------------------
-    # Aba 3: 🔌 Integrações & Saídas (VirtualCam, MJPEG/RTSP/NDI, Retorno Meet)
+    # Aba 3: 🖼️ PNGs Sobrepostos (2 Slots Alfa) & GC Órgão Colegiado (1ª / 2ª / Pleno)
+    # -------------------------------------------------------------------------
+
+    def _build_tab_png_colegiado(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        root = QHBoxLayout(container)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(12)
+
+        # ---- PAINEL ESQUERDO: GC ÓRGÃO COLEGIADO (1ª Câmara / 2ª Câmara / Pleno) ----
+        grp_col = QGroupBox("🏛️ GC Órgão Colegiado (1ª Câmara / 2ª Câmara / Pleno)")
+        col_v = QVBoxLayout(grp_col)
+        col_v.setSpacing(8)
+
+        # Barra de seleção rápida + botão Ativar/Desativar no vídeo
+        sel_row = QHBoxLayout()
+        sel_row.setSpacing(6)
+        self._col_option_btns: Dict[str, QPushButton] = {}
+        for opt in COLEGIADO_OPTIONS:
+            btn = QPushButton(opt)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _c, o=opt: self._on_select_colegiado_option(o))
+            sel_row.addWidget(btn)
+            self._col_option_btns[opt] = btn
+
+        self.btn_col_onair = QPushButton("📺 Exibir no Vídeo")
+        self.btn_col_onair.setCheckable(True)
+        self.btn_col_onair.toggled.connect(self._on_colegiado_visibility_toggled)
+        sel_row.addWidget(self.btn_col_onair)
+        col_v.addLayout(sel_row)
+
+        # Campos de personalização salvos individualmente por opção (1ª Câmara / 2ª Câmara / Pleno)
+        cg = QGridLayout()
+        cg.setSpacing(6)
+
+        self.ed_col_text = QLineEdit()
+        self.ed_col_text.setPlaceholderText("Texto exibido no GC (suporta <b>negrito</b>, <i>itálico</i>)...")
+        self.ed_col_text.textChanged.connect(self._on_colegiado_fields_changed)
+        cg.addWidget(QLabel("Texto:"), 0, 0)
+        cg.addWidget(self.ed_col_text, 0, 1, 1, 5)
+
+        self.cmb_col_font = QFontComboBox()
+        self.spn_col_size = QSpinBox(); self.spn_col_size.setRange(12, 120); self.spn_col_size.setSuffix(" px")
+        self.btn_col_bold = QPushButton("B"); self.btn_col_bold.setCheckable(True); self.btn_col_bold.setFixedWidth(30)
+        self.btn_col_italic = QPushButton("I"); self.btn_col_italic.setCheckable(True); self.btn_col_italic.setFixedWidth(30)
+        self.btn_col_txt_color = QPushButton("Cor Texto")
+        self.btn_col_txt_color.clicked.connect(self._pick_colegiado_text_color)
+
+        self.cmb_col_font.currentIndexChanged.connect(self._on_colegiado_fields_changed)
+        self.spn_col_size.valueChanged.connect(self._on_colegiado_fields_changed)
+        self.btn_col_bold.toggled.connect(self._on_colegiado_fields_changed)
+        self.btn_col_italic.toggled.connect(self._on_colegiado_fields_changed)
+
+        cg.addWidget(QLabel("Fonte:"), 1, 0)
+        cg.addWidget(self.cmb_col_font, 1, 1, 1, 2)
+        cg.addWidget(self.spn_col_size, 1, 3)
+        style_h = QHBoxLayout()
+        style_h.setSpacing(4)
+        style_h.addWidget(self.btn_col_bold)
+        style_h.addWidget(self.btn_col_italic)
+        style_h.addWidget(self.btn_col_txt_color)
+        cg.addLayout(style_h, 1, 4, 1, 2)
+
+        self.cmb_col_bg_mode = QComboBox()
+        self.cmb_col_bg_mode.addItem("Cor Sólida", "solid")
+        self.cmb_col_bg_mode.addItem("Faixa Gráfica PNG", "image")
+        self.cmb_col_bg_mode.addItem("Sem Fundo", "none")
+        self.cmb_col_bg_mode.currentIndexChanged.connect(self._on_colegiado_fields_changed)
+
+        self.btn_col_bg_color = QPushButton("Cor Fundo")
+        self.btn_col_bg_color.clicked.connect(self._pick_colegiado_bg_color)
+        self.spn_col_bg_alpha = QSpinBox()
+        self.spn_col_bg_alpha.setRange(0, 255)
+        self.spn_col_bg_alpha.setPrefix("Opac.: ")
+        self.spn_col_bg_alpha.valueChanged.connect(self._on_colegiado_fields_changed)
+        self.btn_col_bg_png = QPushButton("📂 Faixa PNG")
+        self.btn_col_bg_png.clicked.connect(self._pick_colegiado_bg_png)
+
+        cg.addWidget(QLabel("Fundo:"), 2, 0)
+        cg.addWidget(self.cmb_col_bg_mode, 2, 1, 1, 2)
+        cg.addWidget(self.btn_col_bg_color, 2, 3)
+        cg.addWidget(self.spn_col_bg_alpha, 2, 4)
+        cg.addWidget(self.btn_col_bg_png, 2, 5)
+
+        self.spn_col_x = QSpinBox(); self.spn_col_x.setRange(0, VIRTUAL_W)
+        self.spn_col_y = QSpinBox(); self.spn_col_y.setRange(0, VIRTUAL_H)
+        self.spn_col_w = QSpinBox(); self.spn_col_w.setRange(80, VIRTUAL_W)
+        self.spn_col_h = QSpinBox(); self.spn_col_h.setRange(28, VIRTUAL_H)
+        for sp in (self.spn_col_x, self.spn_col_y, self.spn_col_w, self.spn_col_h):
+            sp.valueChanged.connect(self._on_colegiado_fields_changed)
+
+        cg.addWidget(QLabel("X:"), 3, 0); cg.addWidget(self.spn_col_x, 3, 1)
+        cg.addWidget(QLabel("Y:"), 3, 2); cg.addWidget(self.spn_col_y, 3, 3)
+        cg.addWidget(QLabel("Larg./Alt.:"), 3, 4)
+        wh_row = QHBoxLayout()
+        wh_row.setSpacing(4)
+        wh_row.addWidget(self.spn_col_w)
+        wh_row.addWidget(self.spn_col_h)
+        cg.addLayout(wh_row, 3, 5)
+
+        col_v.addLayout(cg)
+        root.addWidget(grp_col, stretch=6)
+
+        # ---- PAINEL DIREITO: 2 SLOTS INDEPENDENTES DE IMAGEM PNG COM CANAL ALFA ----
+        grp_pngs = QGroupBox("🖼️ Camadas PNG Sobrepostas (Canal Alfa — QR Code, Avisos, Selos)")
+        pngs_v = QVBoxLayout(grp_pngs)
+        pngs_v.setSpacing(8)
+
+        self._png_slot_widgets: Dict[str, Dict[str, Any]] = {}
+        for idx_s, slot_key in enumerate(PNG_SLOT_KEYS, start=1):
+            card = QFrame()
+            card.setObjectName("CardPanel")
+            g = QGridLayout(card)
+            g.setContentsMargins(8, 6, 8, 6)
+            g.setSpacing(6)
+
+            chk_on = QCheckBox(f"Exibir PNG {idx_s} no vídeo")
+            chk_on.setStyleSheet("font-weight:700; color:#7CC6FE;")
+            chk_on.toggled.connect(lambda c, k=slot_key: self._on_png_slot_visibility_toggled(k, c))
+
+            ed_path = QLineEdit()
+            ed_path.setPlaceholderText(f"Selecione um arquivo .png com transparência (Slot {idx_s})...")
+            ed_path.setReadOnly(True)
+
+            btn_load = QPushButton("📂 Carregar .PNG")
+            btn_load.clicked.connect(lambda _c, k=slot_key: self._pick_png_slot_file(k))
+            btn_clear = QPushButton("✕")
+            btn_clear.setFixedWidth(30)
+            btn_clear.setToolTip("Limpar imagem deste slot")
+            btn_clear.clicked.connect(lambda _c, k=slot_key: self._clear_png_slot(k))
+
+            spn_x = QSpinBox(); spn_x.setRange(0, VIRTUAL_W); spn_x.setPrefix("X: ")
+            spn_y = QSpinBox(); spn_y.setRange(0, VIRTUAL_H); spn_y.setPrefix("Y: ")
+            spn_scale = QSpinBox(); spn_scale.setRange(10, 300); spn_scale.setSuffix(" %"); spn_scale.setPrefix("Escala: ")
+            spn_alpha = QSpinBox(); spn_alpha.setRange(0, 255); spn_alpha.setPrefix("Opac.: ")
+
+            for sp in (spn_x, spn_y, spn_scale, spn_alpha):
+                sp.valueChanged.connect(lambda _v, k=slot_key: self._on_png_slot_params_changed(k))
+
+            g.addWidget(chk_on, 0, 0, 1, 2)
+            g.addWidget(ed_path, 0, 2, 1, 2)
+            g.addWidget(btn_load, 0, 4)
+            g.addWidget(btn_clear, 0, 5)
+            g.addWidget(spn_x, 1, 0, 1, 2)
+            g.addWidget(spn_y, 1, 2)
+            g.addWidget(spn_scale, 1, 3, 1, 2)
+            g.addWidget(spn_alpha, 1, 5)
+
+            pngs_v.addWidget(card)
+            self._png_slot_widgets[slot_key] = {
+                "visible": chk_on,
+                "path": ed_path,
+                "x": spn_x,
+                "y": spn_y,
+                "scale": spn_scale,
+                "opacity": spn_alpha,
+            }
+
+        root.addWidget(grp_pngs, stretch=6)
+        scroll.setWidget(container)
+        return scroll
+
+    # -------------------------------------------------------------------------
+    # Aba 4: 🔌 Integrações & Saídas (VirtualCam, MJPEG/RTSP/NDI, Retorno Meet)
     # -------------------------------------------------------------------------
 
     def _build_tab_outputs(self) -> QWidget:
@@ -1180,7 +1382,7 @@ class VozInCoreWindow(QMainWindow):
         sg.addWidget(btn_copy_mjpeg, 0, 4)
 
         # RTSP
-        self.ed_rtsp_url = QLineEdit(self.config["outputs"].get("rtsp_url", "rtsp://127.0.0.1:8554/vozin"))
+        self.ed_rtsp_url = QLineEdit(self.config["outputs"].get("rtsp_url", "rtsp://127.0.0.1:8554/plenariotv"))
         self.btn_rtsp = QPushButton("▶ Iniciar RTSP")
         self.btn_rtsp.setCheckable(True)
         self.btn_rtsp.toggled.connect(self._toggle_rtsp_output)
@@ -1191,7 +1393,7 @@ class VozInCoreWindow(QMainWindow):
         sg.addWidget(self.lbl_rtsp_status, 1, 4)
 
         # NDI
-        self.ed_ndi_name = QLineEdit(self.config["outputs"].get("ndi_name", "VozInCore Broadcast (TCE-PE)"))
+        self.ed_ndi_name = QLineEdit(self.config["outputs"].get("ndi_name", "PlenárioTV Core Broadcast (TCE-PE)"))
         self.btn_ndi = QPushButton("▶ Iniciar NDI")
         self.btn_ndi.setCheckable(True)
         self.btn_ndi.toggled.connect(self._toggle_ndi_output)
@@ -1370,13 +1572,14 @@ class VozInCoreWindow(QMainWindow):
         xr_cfg = self.config.get("xr16", {})
         net_cfg = self.config.get("network", {})
 
-        # 1) Captura da Câmera Local do Servidor em resolução nativa padrão (escala para PGM no compositor)
+        # 1) Captura da Câmera Local do Servidor via PySide6.QtMultimedia nativo (QCamera + QVideoSink)
         self.local_capturer = LocalVideoCapturer(
             source_type="webcam",
-            camera_index=int(self.config.get("local_camera_index", 0)),
-            width=640,
-            height=480,
+            camera_name=str(self.config.get("local_camera_name", "")),
+            width=1280,
+            height=720,
             fps=self.out_fps,
+            on_qimage=self._on_local_camera_qimage,
             on_frame=self._on_local_camera_frame,
         )
         self.local_capturer.start()
@@ -1426,9 +1629,26 @@ class VozInCoreWindow(QMainWindow):
     # Callbacks de Vídeo & Renderização do Programa (25–30 FPS)
     # -------------------------------------------------------------------------
 
+    def _on_local_camera_qimage(self, qimg: QImage) -> None:
+        with self._frame_lock:
+            self._local_qimage = qimg
+
     def _on_local_camera_frame(self, frame_rgb) -> None:
         with self._frame_lock:
             self._local_frame_rgb = frame_rgb
+
+    def _ptz_is_neutral(self) -> bool:
+        p = self.ptz_settings
+        return (
+            abs(p.zoom - 1.0) < 1e-3
+            and abs(p.pan) < 1e-3
+            and abs(p.tilt) < 1e-3
+            and p.brightness == 0
+            and p.contrast == 0
+            and p.saturation == 0
+            and p.temperature == 0
+            and abs(p.gamma - 1.0) < 1e-3
+        )
 
     def _on_remote_video_jpeg(self, channel: int, jpeg_bytes: bytes) -> None:
         try:
@@ -1457,11 +1677,16 @@ class VozInCoreWindow(QMainWindow):
             else:
                 self.overlay_engine.trigger_cg1_for_speaker("")
 
-        # Seleciona quadro fonte RGB contíguo (Warm Stream do VozInPonto já em RAM -> corte < 100ms!)
+        # Seleciona quadro fonte (Warm Stream do PlenárioTV Cliente já em RAM -> corte < 100ms!)
+        use_remote = False
+        raw_rgb = None
+        local_qimg: Optional[QImage] = None
         with self._frame_lock:
             if active_ch > 0 and active_ch in self._channel_frames_rgb:
                 raw_rgb = self._channel_frames_rgb[active_ch]
+                use_remote = True
             else:
+                local_qimg = self._local_qimage
                 raw_rgb = self._local_frame_rgb
 
         src_label = "CÂMERA LOCAL (PLENÁRIO)"
@@ -1470,17 +1695,42 @@ class VozInCoreWindow(QMainWindow):
             st = self.channel_mgr.get_channel(active_ch)
             pin_tag = " [FIXADO]" if self.channel_mgr.pinned_channel == active_ch else ""
             src_label = f"CH {active_ch:02d} — {st.name if st else ''}{pin_tag}"
-            if active_ch in self._channel_frames_rgb:
+            if use_remote:
                 diag_text = ""
 
         try:
-            if raw_rgb is None:
-                cam_idx = int(self.config.get("local_camera_index", 0))
-                diag_text = diag_text or f"Sem sinal no índice {cam_idx}"
-                raw_rgb = make_placeholder_frame(self.out_w, self.out_h, title=diag_text)
+            if not use_remote and local_qimg is not None and not local_qimg.isNull():
+                # Caminho direto nativo QtMultimedia (sem conversão OpenCV quando PTZ/Cor neutros)
+                if self._ptz_is_neutral():
+                    if local_qimg.width() == self.out_w and local_qimg.height() == self.out_h:
+                        base_qimg = local_qimg
+                    else:
+                        base_qimg = local_qimg.scaled(
+                            self.out_w,
+                            self.out_h,
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                else:
+                    rgb_arr = qimage_to_rgb_numpy(local_qimg)
+                    if rgb_arr is not None:
+                        graded_rgb = apply_ptz_and_color(rgb_arr, self.ptz_settings, (self.out_w, self.out_h))
+                        base_qimg = rgb_frame_to_qimage(graded_rgb)
+                    else:
+                        base_qimg = local_qimg.scaled(
+                            self.out_w,
+                            self.out_h,
+                            Qt.AspectRatioMode.IgnoreAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+            else:
+                if raw_rgb is None:
+                    cam_label = str(self.config.get("local_camera_name", "") or "padrão")
+                    diag_text = diag_text or f"Aguardando câmera local ({cam_label})"
+                    raw_rgb = make_placeholder_frame(self.out_w, self.out_h, title=diag_text)
 
-            graded_rgb = apply_ptz_and_color(raw_rgb, self.ptz_settings, (self.out_w, self.out_h))
-            base_qimg = rgb_frame_to_qimage(graded_rgb)
+                graded_rgb = apply_ptz_and_color(raw_rgb, self.ptz_settings, (self.out_w, self.out_h))
+                base_qimg = rgb_frame_to_qimage(graded_rgb)
         except ImportError:
             base_qimg = QImage(self.out_w, self.out_h, QImage.Format.Format_RGB888)
             base_qimg.fill(QColor("#111622"))
@@ -1536,7 +1786,7 @@ class VozInCoreWindow(QMainWindow):
                     if self.mjpeg_server.active:
                         self.mjpeg_server.update_jpeg(jpg_bytes)
                     if self.net_server._clients:
-                        # Retorno compacto para as bancadas VozInPonto
+                        # Retorno compacto para as bancadas PlenárioTV Cliente
                         ret_small = cv2.resize(bgr_out, (640, 360), interpolation=cv2.INTER_LINEAR)
                         ok2, enc2 = cv2.imencode(".jpg", ret_small, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                         if ok2:
@@ -1587,7 +1837,7 @@ class VozInCoreWindow(QMainWindow):
                     is_active_video=(active_vid == ch.channel),
                 )
 
-            # Envia telemetria de estado aos terminais VozInPonto conectados
+            # Envia telemetria de estado aos terminais PlenárioTV Cliente conectados
             if ch.online:
                 stream_mode = "live" if (active_vid == ch.channel or ch.mic_open) else "warm"
                 self.net_server.send_state_to_client(
@@ -1604,7 +1854,7 @@ class VozInCoreWindow(QMainWindow):
                     },
                 )
 
-        # Atualiza display do Cronômetro na aba 4
+        # Atualiza display do Cronômetro na aba 5
         t_txt = self.overlay_engine.timer.formatted_text()
         self.lbl_timer_big.setText(t_txt)
         overtime = self.overlay_engine.timer.is_overtime()
@@ -1663,6 +1913,8 @@ class VozInCoreWindow(QMainWindow):
             "plenary": self.channel_mgr.get_sync_snapshot(),
             "cg2_text": self.overlay_engine.cg2_text,
             "timer": self.overlay_engine.timer.export_state(),
+            "colegiado_gc": self.overlay_engine.export_colegiado_config(),
+            "png_overlays": self.overlay_engine.export_png_slots_config(),
         }
 
     def _on_failover_state_sync_ui(self, state: Dict[str, Any]) -> None:
@@ -1672,6 +1924,12 @@ class VozInCoreWindow(QMainWindow):
             self.overlay_engine.cg2_text = str(state["cg2_text"])
         if "timer" in state:
             self.overlay_engine.timer.apply_state(state["timer"])
+        if "colegiado_gc" in state and isinstance(state["colegiado_gc"], dict):
+            self.overlay_engine.load_colegiado_config(state["colegiado_gc"])
+            self._sync_extra_overlays_ui()
+        if "png_overlays" in state and isinstance(state["png_overlays"], dict):
+            self.overlay_engine.load_png_slots_config(state["png_overlays"])
+            self._sync_extra_overlays_ui()
         scene = state.get("active_scene")
         if scene and scene != self.cmb_scene.currentText() and self.cmb_scene.findText(scene) >= 0:
             self.cmb_scene.setCurrentText(scene)
@@ -1738,6 +1996,11 @@ class VozInCoreWindow(QMainWindow):
         self.config["mode"] = self.channel_mgr.mode
         self.config["ptz"] = self.ptz_settings.to_dict()
         self.config["channels"] = self.channel_mgr.export_channels_config()
+        self.config["colegiado_gc"] = self.overlay_engine.export_colegiado_config()
+        self.config["png_overlays"] = self.overlay_engine.export_png_slots_config()
+        cam_data = self.cmb_local_cam.currentData()
+        if isinstance(cam_data, str):
+            self.config["local_camera_name"] = cam_data
         self.config["sgs_api"]["base_url"] = self.ed_sgs_url.text().strip()
         self.config["sgs_api"]["auto_poll"] = self.chk_sgs_autopoll.isChecked()
         self.config["sgs_api"]["poll_interval_sec"] = self.spn_sgs_interval.value()
@@ -1749,7 +2012,7 @@ class VozInCoreWindow(QMainWindow):
         self.config["outputs"]["rtsp_url"] = self.ed_rtsp_url.text().strip()
         self.config["outputs"]["ndi_name"] = self.ed_ndi_name.text().strip()
         path = save_json_config("core_config.json", self.config)
-        self.statusBar().showMessage(f"Cena '{scene}' e configurações salvas em {path}", 5000)
+        self.statusBar().showMessage(f"Cena '{scene}', PNGs e GC Colegiado salvos em {path}", 5000)
 
     def _get_selected_channel_id(self) -> Optional[int]:
         item = self.channel_list.currentItem()
@@ -1807,7 +2070,7 @@ class VozInCoreWindow(QMainWindow):
         self.statusBar().showMessage("✋ Fila de 'Pedir a Palavra' limpa.", 4000)
 
     # -------------------------------------------------------------------------
-    # Ações PTZ & Cor
+    # Ações PTZ & Cor (Câmera Local via PySide6.QtMultimedia)
     # -------------------------------------------------------------------------
 
     def _nudge_ptz(self, dx: float, dy: float) -> None:
@@ -1839,30 +2102,35 @@ class VozInCoreWindow(QMainWindow):
     def _populate_local_cameras(self) -> None:
         self.cmb_local_cam.blockSignals(True)
         self.cmb_local_cam.clear()
-        saved_idx = int(self.config.get("local_camera_index", 0))
-        for cam_idx, label in enumerate_webcams(max_index=6):
-            self.cmb_local_cam.addItem(f"📷 {label}", cam_idx)
-        pos = self.cmb_local_cam.findData(saved_idx)
+        saved_name = str(self.config.get("local_camera_name", "") or "")
+        cameras = enumerate_webcams()
+        for desc in cameras:
+            self.cmb_local_cam.addItem(f"📷 {desc}", desc)
+        if not cameras:
+            self.cmb_local_cam.addItem("📷 Nenhuma câmera detectada (QtMultimedia)", "")
+
+        pos = self.cmb_local_cam.findData(saved_name) if saved_name else -1
         if pos >= 0:
             self.cmb_local_cam.setCurrentIndex(pos)
         elif self.cmb_local_cam.count() > 0:
             self.cmb_local_cam.setCurrentIndex(0)
-            first_idx = self.cmb_local_cam.itemData(0)
-            if first_idx is not None:
-                self.config["local_camera_index"] = int(first_idx)
+            first_desc = str(self.cmb_local_cam.itemData(0) or "")
+            if first_desc:
+                self.config["local_camera_name"] = first_desc
         self.cmb_local_cam.blockSignals(False)
 
     def _on_local_cam_changed(self) -> None:
-        cam_idx = self.cmb_local_cam.currentData()
-        if cam_idx is None:
+        cam_name = str(self.cmb_local_cam.currentData() or "")
+        if not cam_name:
             return
-        idx = int(cam_idx)
-        label = self.cmb_local_cam.currentText()
-        self.config["local_camera_index"] = idx
+        self.config["local_camera_name"] = cam_name
+        with self._frame_lock:
+            self._local_qimage = None
+            self._local_frame_rgb = None
         if hasattr(self, "local_capturer"):
-            self.local_capturer.set_source("webcam", camera_index=idx)
+            self.local_capturer.set_source("webcam", camera_name=cam_name)
         save_json_config("core_config.json", self.config)
-        self.statusBar().showMessage(f"Câmera local do servidor alterada para {label} (DirectShow).", 4000)
+        self.statusBar().showMessage(f"Câmera local do servidor alterada para '{cam_name}' (QtMultimedia).", 4000)
 
     # -------------------------------------------------------------------------
     # Ações CG Studio & Monitor Visual Interativo
@@ -1873,9 +2141,31 @@ class VozInCoreWindow(QMainWindow):
         self.monitor._render_to_label()
 
     def _on_monitor_layer_selected(self, key: str) -> None:
+        if key in ("colegiado",) or key in PNG_SLOT_KEYS:
+            self.monitor.set_selected_layer(key)
+            if hasattr(self, "tabs"):
+                self.tabs.setCurrentIndex(2)  # Aba 🖼️ PNGs & GC Colegiado
+            return
         self._select_cg_layer(key)
 
     def _on_monitor_layer_moved(self, key: str, x: int, y: int) -> None:
+        if key == "colegiado":
+            self._updating_extra_ui = True
+            self.spn_col_x.setValue(x)
+            self.spn_col_y.setValue(y)
+            self._updating_extra_ui = False
+            self.overlay_engine.sync_active_colegiado_from_layer()
+            self._persist_extra_overlays()
+            return
+
+        if key in PNG_SLOT_KEYS and key in self._png_slot_widgets:
+            self._updating_extra_ui = True
+            self._png_slot_widgets[key]["x"].setValue(x)
+            self._png_slot_widgets[key]["y"].setValue(y)
+            self._updating_extra_ui = False
+            self._persist_extra_overlays()
+            return
+
         if key == self._selected_cg_layer:
             self._updating_studio_ui = True
             self.spn_x.setValue(x)
@@ -1893,6 +2183,9 @@ class VozInCoreWindow(QMainWindow):
         self._updating_studio_ui = False
 
     def _select_cg_layer(self, key: str) -> None:
+        if key not in self._layer_controls:
+            self.monitor.set_selected_layer(key)
+            return
         self._selected_cg_layer = key
         self.monitor.set_selected_layer(key)
         cfg = self.overlay_engine.layers[key]
@@ -2034,6 +2327,207 @@ class VozInCoreWindow(QMainWindow):
             self._apply_studio_controls_to_layer()
 
     # -------------------------------------------------------------------------
+    # Ações GC Órgão Colegiado (1ª Câmara / 2ª Câmara / Pleno) & 2 Slots PNG Alfa
+    # -------------------------------------------------------------------------
+
+    def _sync_extra_overlays_ui(self) -> None:
+        """Sincroniza controles da aba 'PNGs & GC Colegiado' e botões rápidos do monitor."""
+        self._updating_extra_ui = True
+        try:
+            active_opt = self.overlay_engine.colegiado_active_option
+            prof = self.overlay_engine.colegiado_profiles[active_opt]
+            col_vis = bool(self.overlay_engine.layers["colegiado"].visible)
+
+            for opt, btn in self._col_option_btns.items():
+                is_sel = opt == active_opt
+                btn.setChecked(is_sel)
+                btn.setObjectName("BtnPrimary" if is_sel else "")
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+            self.btn_col_onair.setChecked(col_vis)
+            self.btn_col_onair.setText("📺 NO AR (Ativo)" if col_vis else "📺 Exibir no Vídeo")
+            self.btn_col_onair.setObjectName("BtnSuccess" if col_vis else "")
+            self.btn_col_onair.style().unpolish(self.btn_col_onair)
+            self.btn_col_onair.style().polish(self.btn_col_onair)
+
+            self.btn_quick_col.setChecked(col_vis)
+            self.btn_quick_col.setText(f"🏛 {active_opt}" if col_vis else "🏛 GC Colegiado")
+            self.btn_quick_col.setObjectName("BtnSuccess" if col_vis else "")
+            self.btn_quick_col.style().unpolish(self.btn_quick_col)
+            self.btn_quick_col.style().polish(self.btn_quick_col)
+
+            self.ed_col_text.setText(str(prof.get("text", active_opt)))
+            self.cmb_col_font.setCurrentFont(QFont(str(prof.get("font_family", "Segoe UI"))))
+            self.spn_col_size.setValue(int(prof.get("font_size", 30)))
+            self.btn_col_bold.setChecked(bool(prof.get("bold", True)))
+            self.btn_col_italic.setChecked(bool(prof.get("italic", False)))
+            txt_c = str(prof.get("font_color", "#FFFFFF"))
+            self.btn_col_txt_color.setStyleSheet(f"background:{txt_c}; color:#000; font-weight:700;")
+
+            bg_mode_idx = self.cmb_col_bg_mode.findData(str(prof.get("bg_mode", "solid")))
+            if bg_mode_idx >= 0:
+                self.cmb_col_bg_mode.setCurrentIndex(bg_mode_idx)
+            bg_c = str(prof.get("bg_color", "#0F172A"))
+            self.btn_col_bg_color.setStyleSheet(f"background:{bg_c}; color:#FFF; font-weight:700;")
+            self.spn_col_bg_alpha.setValue(int(prof.get("bg_opacity", 230)))
+            self.spn_col_x.setValue(int(prof.get("x", 390)))
+            self.spn_col_y.setValue(int(prof.get("y", 46)))
+            self.spn_col_w.setValue(int(prof.get("width", 540)))
+            self.spn_col_h.setValue(int(prof.get("height", 68)))
+
+            # 2 Slots independentes de PNG com canal alfa
+            quick_btns = {
+                "png_slot_1": (self.btn_quick_png1, "🖼 PNG 1"),
+                "png_slot_2": (self.btn_quick_png2, "🖼 PNG 2"),
+            }
+            for slot_key in PNG_SLOT_KEYS:
+                layer = self.overlay_engine.layers[slot_key]
+                wdict = self._png_slot_widgets[slot_key]
+                wdict["visible"].setChecked(bool(layer.visible))
+                wdict["path"].setText(layer.image_path)
+                wdict["x"].setValue(int(layer.x))
+                wdict["y"].setValue(int(layer.y))
+                wdict["scale"].setValue(int(layer.scale_percent))
+                wdict["opacity"].setValue(int(layer.bg_opacity))
+
+                qbtn, qlabel = quick_btns[slot_key]
+                qbtn.setChecked(bool(layer.visible))
+                qbtn.setText(f"{qlabel} ●" if layer.visible else qlabel)
+                qbtn.setObjectName("BtnSuccess" if layer.visible else "")
+                qbtn.style().unpolish(qbtn)
+                qbtn.style().polish(qbtn)
+        finally:
+            self._updating_extra_ui = False
+
+    def _persist_extra_overlays(self) -> None:
+        self.config["colegiado_gc"] = self.overlay_engine.export_colegiado_config()
+        self.config["png_overlays"] = self.overlay_engine.export_png_slots_config()
+        save_json_config("core_config.json", self.config)
+
+    def _on_select_colegiado_option(self, opt: str) -> None:
+        self.overlay_engine.select_colegiado_option(opt)
+        self._sync_extra_overlays_ui()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+        self.statusBar().showMessage(f"🏛 GC Órgão Colegiado alterado para '{opt}'.", 4000)
+
+    def _on_colegiado_visibility_toggled(self, visible: bool) -> None:
+        if self._updating_extra_ui:
+            return
+        self.overlay_engine.set_layer_visible("colegiado", visible)
+        self._sync_extra_overlays_ui()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+
+    def _on_colegiado_fields_changed(self) -> None:
+        if self._updating_extra_ui:
+            return
+        self.overlay_engine.update_active_colegiado_profile(
+            text=self.ed_col_text.text(),
+            font_family=self.cmb_col_font.currentFont().family(),
+            font_size=self.spn_col_size.value(),
+            bold=self.btn_col_bold.isChecked(),
+            italic=self.btn_col_italic.isChecked(),
+            bg_mode=str(self.cmb_col_bg_mode.currentData() or "solid"),
+            bg_opacity=self.spn_col_bg_alpha.value(),
+            x=self.spn_col_x.value(),
+            y=self.spn_col_y.value(),
+            width=self.spn_col_w.value(),
+            height=self.spn_col_h.value(),
+        )
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+
+    def _pick_colegiado_text_color(self) -> None:
+        prof = self.overlay_engine.colegiado_profiles[self.overlay_engine.colegiado_active_option]
+        c = QColorDialog.getColor(QColor(str(prof.get("font_color", "#FFFFFF"))), self, "Cor do Texto — GC Colegiado")
+        if c.isValid():
+            self.overlay_engine.update_active_colegiado_profile(font_color=c.name())
+            self._sync_extra_overlays_ui()
+            self._persist_extra_overlays()
+            self.monitor._render_to_label()
+
+    def _pick_colegiado_bg_color(self) -> None:
+        prof = self.overlay_engine.colegiado_profiles[self.overlay_engine.colegiado_active_option]
+        c = QColorDialog.getColor(QColor(str(prof.get("bg_color", "#0F172A"))), self, "Cor de Fundo — GC Colegiado")
+        if c.isValid():
+            self.overlay_engine.update_active_colegiado_profile(bg_color=c.name(), bg_mode="solid")
+            self._sync_extra_overlays_ui()
+            self._persist_extra_overlays()
+            self.monitor._render_to_label()
+
+    def _pick_colegiado_bg_png(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Selecionar Faixa Gráfica PNG para GC Colegiado",
+            str(get_assets_dir()),
+            "Imagens PNG (*.png *.webp *.gif)",
+        )
+        if path:
+            portable_p = make_portable_path(path)
+            self.overlay_engine.update_active_colegiado_profile(image_path=portable_p, bg_mode="image")
+            self.compositor.media_cache.invalidate()
+            self._sync_extra_overlays_ui()
+            self._persist_extra_overlays()
+            self.monitor._render_to_label()
+
+    def _on_png_slot_visibility_toggled(self, slot_key: str, visible: bool) -> None:
+        if self._updating_extra_ui:
+            return
+        layer = self.overlay_engine.layers[slot_key]
+        if visible and not layer.image_path:
+            # Se o usuário ativou um slot ainda sem imagem, abre seletor imediatamente
+            self._pick_png_slot_file(slot_key)
+            return
+        self.overlay_engine.set_layer_visible(slot_key, visible)
+        self._sync_extra_overlays_ui()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+
+    def _pick_png_slot_file(self, slot_key: str) -> None:
+        idx_num = 1 if slot_key == "png_slot_1" else 2
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Selecionar Imagem PNG com Canal Alfa (Slot PNG {idx_num})",
+            str(get_assets_dir()),
+            "Imagens PNG (*.png);;Todas as Imagens (*.png *.webp *.gif)",
+        )
+        if not path:
+            self._sync_extra_overlays_ui()
+            return
+        layer = self.overlay_engine.layers[slot_key]
+        layer.image_path = make_portable_path(path)
+        layer.bg_mode = "image"
+        self.compositor.media_cache.invalidate()
+        self.overlay_engine.set_layer_visible(slot_key, True)
+        self._sync_extra_overlays_ui()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+        self.statusBar().showMessage(f"🖼️ PNG {idx_num} carregado e ativado: {layer.image_path}", 4500)
+
+    def _clear_png_slot(self, slot_key: str) -> None:
+        layer = self.overlay_engine.layers[slot_key]
+        layer.image_path = ""
+        self.overlay_engine.set_layer_visible(slot_key, False)
+        self.compositor.media_cache.invalidate()
+        self._sync_extra_overlays_ui()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+
+    def _on_png_slot_params_changed(self, slot_key: str) -> None:
+        if self._updating_extra_ui:
+            return
+        wdict = self._png_slot_widgets[slot_key]
+        layer = self.overlay_engine.layers[slot_key]
+        layer.x = wdict["x"].value()
+        layer.y = wdict["y"].value()
+        layer.scale_percent = wdict["scale"].value()
+        layer.bg_opacity = wdict["opacity"].value()
+        self._persist_extra_overlays()
+        self.monitor._render_to_label()
+
+    # -------------------------------------------------------------------------
     # Ações Integrações & Saídas
     # -------------------------------------------------------------------------
 
@@ -2088,7 +2582,7 @@ class VozInCoreWindow(QMainWindow):
 
     def _toggle_ndi_output(self, checked: bool) -> None:
         if checked:
-            self.ndi_output.source_name = self.ed_ndi_name.text().strip() or "VozInCore Broadcast"
+            self.ndi_output.source_name = self.ed_ndi_name.text().strip() or "PlenárioTV Core Broadcast (TCE-PE)"
             ok, msg = self.ndi_output.start()
             self.lbl_ndi_status.setText(msg)
             if not ok:
@@ -2234,15 +2728,19 @@ class VozInCoreWindow(QMainWindow):
         super().closeEvent(event)
 
 
+# Alias de compatibilidade interna
+VozInCoreWindow = PlenarioTVCoreWindow
+
+
 def main() -> int:
-    configure_logging("VozInCore")
+    configure_logging("PlenarioTV_Core")
     elevate_process_priority()
 
     app = QApplication(sys.argv)
-    app.setApplicationName("VozInCore")
+    app.setApplicationName("PlenárioTV Core")
     app.setStyleSheet(BROADCAST_DARK_QSS)
 
-    win = VozInCoreWindow(app)
+    win = PlenarioTVCoreWindow(app)
     win.show()
     return app.exec()
 

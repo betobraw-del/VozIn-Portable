@@ -26,23 +26,23 @@ def is_frozen() -> bool:
 
 def get_base_dir() -> Path:
     """
-    Resolve o diretório raiz portable da suíte VozIn.
+    Resolve o diretório raiz portable da suíte PlenárioTV.
 
     - Quando congelado (Nuitka / PyInstaller --onedir): ``os.path.dirname(sys.executable)``
-      (se a pasta ``./config`` existir no diretório pai — útil quando Core e Ponto compartilham
+      (se a pasta ``./config`` existir no diretório pai — útil quando Core e Cliente compartilham
       uma mesma pasta raiz portable — adota o pai automaticamente).
     - Em modo de desenvolvimento: ``os.path.abspath(".")``.
     """
     if is_frozen():
         exe_dir = Path(os.path.dirname(os.path.abspath(sys.executable)))
-        # Suporte a layout unificado (dist/VozInCore/VozInCore.exe + dist/config/)
+        # Suporte a layout unificado (dist/PlenarioTV_Core/PlenarioTV_Core.exe + dist/config/)
         if not (exe_dir / "config").exists() and (exe_dir.parent / "config").exists():
             return exe_dir.parent
         return exe_dir
     dev_cwd = Path(os.path.abspath("."))
     if (dev_cwd / "config").exists() or (dev_cwd / "assets").exists():
         return dev_cwd
-    # Fallback seguro se invocado de fora da pasta VozIn_Portable em desenvolvimento
+    # Fallback seguro se invocado de fora da pasta PlenarioTV_Portable em desenvolvimento
     pkg_root = Path(__file__).resolve().parent.parent
     if (pkg_root / "config").exists():
         return pkg_root

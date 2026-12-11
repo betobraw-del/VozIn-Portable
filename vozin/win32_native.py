@@ -7,7 +7,7 @@ Recursos implementados SEM falsos positivos de antivírus:
 2. Monitoramento de bloqueio / troca de conta via ``wtsapi32.WTSRegisterSessionNotification``
    (WM_WTSSESSION_CHANGE = 0x02B1 -> WTS_SESSION_LOCK / WTS_SESSION_UNLOCK) para liberar
    dispositivos USB de webcam com segurança.
-3. Enumeração de janelas abertas (``EnumWindows``) para captura de janela específica no VozInPonto.
+3. Enumeração de janelas abertas (``EnumWindows``) para captura de janela específica no PlenárioTV Cliente.
 """
 
 from __future__ import annotations
@@ -285,7 +285,7 @@ class Win32NativeBridge:
 def list_visible_windows() -> List[Tuple[int, str]]:
     """
     Lista janelas visíveis no Windows (HWND, Título) para o seletor de captura de janela
-    específica no VozInPonto. Em não-Windows retorna lista vazia.
+    específica no PlenárioTV Cliente. Em não-Windows retorna lista vazia.
     """
     if sys.platform != "win32":
         return []

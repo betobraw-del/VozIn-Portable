@@ -1,7 +1,7 @@
 """
 vozin.channel_model — Modelo de Canais, Ordenação Dinâmica do Plenário e Motor de Corte Automático.
 
-Regras de ordenação em tempo real na coluna da direita do VozInCore:
+Regras de ordenação em tempo real na coluna da direita do PlenárioTV Core:
 1. Quem está **falando** (microfone aberto + nível VU acima do limiar) — ordenado por maior VU.
 2. Fila de **"Pedir a Palavra"** (ordem FIFO de chegada com badge ``✋ 1º``, ``✋ 2º``...).
 3. Microfones **abertos em silêncio** (microfone aberto, VU abaixo do limiar).
@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 @dataclass
 class ChannelState:
-    """Estado ao vivo de um canal da mesa XR16 / estação VozInPonto."""
+    """Estado ao vivo de um canal da mesa XR16 / estação PlenárioTV Cliente."""
 
     channel: int                     # 1..11 (0 = Câmera Local do Servidor)
     name: str                        # Nome do Julgador / Usuário
@@ -35,7 +35,7 @@ class ChannelState:
     vu_peak: float = 0.0             # Pico suavizado para visualizador VU Meter
     speaking: bool = False           # True quando mic_open e VU >= limiar
     last_voice_ts: float = 0.0       # Timestamp do último áudio detectado
-    online: bool = False             # True se estação VozInPonto conectada
+    online: bool = False             # True se estação PlenárioTV Cliente conectada
     station_ip: str = ""
     last_seen_ts: float = 0.0
 

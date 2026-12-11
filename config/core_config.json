@@ -2,7 +2,7 @@
   "role": "Principal",
   "active_scene": "Pleno",
   "mode": "AUTO",
-  "local_camera_index": 0,
+  "local_camera_name": "",
   "output_width": 1280,
   "output_height": 720,
   "output_fps": 25,
@@ -29,9 +29,9 @@
     "mjpeg_enabled": true,
     "mjpeg_port": 8080,
     "rtsp_enabled": false,
-    "rtsp_url": "rtsp://127.0.0.1:8554/vozin",
+    "rtsp_url": "rtsp://127.0.0.1:8554/plenariotv",
     "ndi_enabled": false,
-    "ndi_name": "VozInCore Broadcast (TCE-PE)"
+    "ndi_name": "PlenárioTV Core Broadcast (TCE-PE)"
   },
   "sgs_api": {
     "base_url": "https://sistemasdesenv.tce.pe/meutceservice",
@@ -54,6 +54,78 @@
     "temperature": 0,
     "gamma": 1.0
   },
+  "colegiado_gc": {
+    "visible": true,
+    "active_option": "Pleno",
+    "profiles": {
+      "1ª Câmara": {
+        "text": "<b>1ª CÂMARA</b> • SESSÃO ORDINÁRIA",
+        "font_family": "Segoe UI",
+        "font_size": 30,
+        "font_color": "#FFFFFF",
+        "bold": true,
+        "italic": false,
+        "bg_mode": "solid",
+        "bg_color": "#0C4A6E",
+        "bg_opacity": 230,
+        "image_path": "",
+        "x": 390,
+        "y": 46,
+        "width": 560,
+        "height": 68
+      },
+      "2ª Câmara": {
+        "text": "<b>2ª CÂMARA</b> • SESSÃO ORDINÁRIA",
+        "font_family": "Segoe UI",
+        "font_size": 30,
+        "font_color": "#FFFFFF",
+        "bold": true,
+        "italic": false,
+        "bg_mode": "solid",
+        "bg_color": "#1E3A5F",
+        "bg_opacity": 230,
+        "image_path": "",
+        "x": 390,
+        "y": 46,
+        "width": 560,
+        "height": 68
+      },
+      "Pleno": {
+        "text": "<b>TRIBUNAL PLENO</b> • TCE-PE",
+        "font_family": "Segoe UI",
+        "font_size": 30,
+        "font_color": "#F8FAFC",
+        "bold": true,
+        "italic": false,
+        "bg_mode": "solid",
+        "bg_color": "#0F172A",
+        "bg_opacity": 235,
+        "image_path": "",
+        "x": 390,
+        "y": 46,
+        "width": 520,
+        "height": 68
+      }
+    }
+  },
+  "png_overlays": {
+    "png_slot_1": {
+      "visible": false,
+      "image_path": "",
+      "x": 1580,
+      "y": 640,
+      "scale_percent": 100,
+      "opacity": 255
+    },
+    "png_slot_2": {
+      "visible": false,
+      "image_path": "",
+      "x": 1580,
+      "y": 360,
+      "scale_percent": 100,
+      "opacity": 255
+    }
+  },
   "channels": [
     {"channel": 1, "name": "Presidência", "subtitle": "Conselheiro Presidente • TCE-PE", "cg1_custom_text": ""},
     {"channel": 2, "name": "Conselheiro 02", "subtitle": "Conselheiro • TCE-PE", "cg1_custom_text": ""},
@@ -73,7 +145,7 @@
       "layers": {
         "cg1": {
           "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
-          "x": 80, "y": 770, "width": 920, "height": 128,
+          "x": 80, "y": 770, "width": 920, "height": 128, "scale_percent": 100,
           "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
           "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
@@ -84,7 +156,7 @@
         },
         "cg2": {
           "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
-          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "x": 120, "y": 924, "width": 1680, "height": 116, "scale_percent": 100,
           "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
@@ -95,18 +167,18 @@
         },
         "selo": {
           "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 44, "y": 36, "width": 320, "height": 100,
+          "x": 44, "y": 36, "width": 320, "height": 100, "scale_percent": 100,
           "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
           "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
           "bold": true, "italic": false, "strikethrough": false,
           "align_h": "left", "align_v": "middle",
-          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 255,
           "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
         },
         "relogio": {
           "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "x": 1660, "y": 38, "width": 216, "height": 64, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
@@ -117,7 +189,7 @@
         },
         "cronometro": {
           "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
-          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "x": 1620, "y": 114, "width": 256, "height": 72, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",
@@ -133,7 +205,7 @@
       "layers": {
         "cg1": {
           "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
-          "x": 80, "y": 770, "width": 920, "height": 128,
+          "x": 80, "y": 770, "width": 920, "height": 128, "scale_percent": 100,
           "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
           "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
@@ -144,7 +216,7 @@
         },
         "cg2": {
           "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
-          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "x": 120, "y": 924, "width": 1680, "height": 116, "scale_percent": 100,
           "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
@@ -155,18 +227,18 @@
         },
         "selo": {
           "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 44, "y": 36, "width": 320, "height": 100,
+          "x": 44, "y": 36, "width": 320, "height": 100, "scale_percent": 100,
           "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
           "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
           "bold": true, "italic": false, "strikethrough": false,
           "align_h": "left", "align_v": "middle",
-          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 255,
           "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
         },
         "relogio": {
           "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "x": 1660, "y": 38, "width": 216, "height": 64, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
@@ -177,7 +249,7 @@
         },
         "cronometro": {
           "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
-          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "x": 1620, "y": 114, "width": 256, "height": 72, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",
@@ -193,7 +265,7 @@
       "layers": {
         "cg1": {
           "key": "cg1", "visible": false, "mode": "AUTO", "auto_duration_sec": 8, "pinned": false,
-          "x": 80, "y": 770, "width": 920, "height": 128,
+          "x": 80, "y": 770, "width": 920, "height": 128, "scale_percent": 100,
           "margin_top": 16, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_left", "anim_duration_ms": 420, "text_delay_ms": 140,
           "font_family": "Segoe UI", "font_size": 34, "font_color": "#FFFFFF",
@@ -204,7 +276,7 @@
         },
         "cg2": {
           "key": "cg2", "visible": false, "mode": "MANUAL", "auto_duration_sec": 15, "pinned": false,
-          "x": 120, "y": 924, "width": 1680, "height": 116,
+          "x": 120, "y": 924, "width": 1680, "height": 116, "scale_percent": 100,
           "margin_top": 14, "margin_bottom": 14, "margin_left": 32, "margin_right": 24,
           "anim_type": "slide_up", "anim_duration_ms": 450, "text_delay_ms": 150,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#F8FAFC",
@@ -215,18 +287,18 @@
         },
         "selo": {
           "key": "selo", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 44, "y": 36, "width": 320, "height": 100,
+          "x": 44, "y": 36, "width": 320, "height": 100, "scale_percent": 100,
           "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
           "anim_type": "fade", "anim_duration_ms": 350, "text_delay_ms": 0,
           "font_family": "Segoe UI", "font_size": 28, "font_color": "#FFFFFF",
           "bold": true, "italic": false, "strikethrough": false,
           "align_h": "left", "align_v": "middle",
-          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 0,
+          "bg_mode": "image", "bg_color": "#000000", "bg_opacity": 255,
           "image_path": "assets/selo_tcepe.png", "sequence_fps": 25
         },
         "relogio": {
           "key": "relogio", "visible": true, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": true,
-          "x": 1660, "y": 38, "width": 216, "height": 64,
+          "x": 1660, "y": 38, "width": 216, "height": 64, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 300, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 34, "font_color": "#F8FAFC",
@@ -237,7 +309,7 @@
         },
         "cronometro": {
           "key": "cronometro", "visible": false, "mode": "MANUAL", "auto_duration_sec": 0, "pinned": false,
-          "x": 1620, "y": 114, "width": 256, "height": 72,
+          "x": 1620, "y": 114, "width": 256, "height": 72, "scale_percent": 100,
           "margin_top": 8, "margin_bottom": 8, "margin_left": 12, "margin_right": 12,
           "anim_type": "fade", "anim_duration_ms": 280, "text_delay_ms": 0,
           "font_family": "Consolas", "font_size": 38, "font_color": "#FFFFFF",

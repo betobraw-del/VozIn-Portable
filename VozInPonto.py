@@ -1,13 +1,16 @@
 """
-VozInPonto.py — Terminal de Bancada / Estação Cliente Broadcast (TCE-PE).
+VozInPonto.py — PlenárioTV Cliente (Terminal de Bancada / Estação Cliente Broadcast — TCE-PE).
 
 Aplicação 100% Portable (sem instalação, sem Registro do Windows), construída em PySide6:
 - Moeda Flutuante (Frameless + AlwaysOnTop + Fundo Transparente) com ./assets/mic_on.png e mic_off.png.
+- Captura de webcams 100% nativa via ``PySide6.QtMultimedia`` (``QMediaDevices``, ``QCamera``,
+  ``QMediaCaptureSession``, ``QVideoSink``), mantendo OpenCV apenas para redimensionamento e
+  compressão JPEG no envio de rede.
 - Atalho Global de Microfone exclusivamente via Windows ``RegisterHotKey`` (ZERO falsos positivos de AV).
 - Auto-Discovery contínuo via Broadcast UDP porta 5000 (``ONDE_ESTA_O_SERVIDOR``) + reconexão automática.
 - Warm Stream contínuo em segundo plano para corte de vídeo < 100ms sem tela preta.
 - Janela Principal de Retorno + Self-Preview Local espelhado (PiP) + Mini-Janela Flutuante ao perder foco.
-- Seletor de Fonte (Webcams / Tela Cheia mss / Janela Específica) + Loopback WASAPI (soundcard) somente com mic LIGADO.
+- Seletor de Fonte (Câmeras QtMultimedia / Tela Cheia mss / Janela Específica) + Loopback WASAPI (soundcard).
 - Monitoramento ``WM_WTSSESSION_CHANGE`` para liberar webcam USB ao bloquear/trocar conta no Windows.
 """
 
@@ -15,7 +18,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -52,12 +54,12 @@ from vozin.theme import BROADCAST_DARK_QSS, create_vector_app_icon
 from vozin.video_pipeline import (
     LocalVideoCapturer,
     WasapiLoopbackCapturer,
+    encode_qimage_to_jpeg,
     enumerate_webcams,
-    rgb_frame_to_qimage,
 )
 from vozin.win32_native import Win32NativeBridge, list_visible_windows
 
-logger = logging.getLogger("VozInPonto")
+logger = logging.getLogger("PlenarioTV_Cliente")
 
 
 # =============================================================================
@@ -79,9 +81,9 @@ DEFAULT_PONTO_CONFIG: Dict[str, Any] = {
     },
     "video": {
         "source_type": "webcam",
-        "camera_index": 0,
-        "capture_width": 640,
-        "capture_height": 480,
+        "camera_name": "",
+        "capture_width": 1280,
+        "capture_height": 720,
         "warm_fps": 6,
         "warm_jpeg_quality": 45,
         "live_fps": 25,
@@ -118,8 +120,8 @@ class PontoSignalBridge(QObject):
 class PontoConfigDialog(QDialog):
     def __init__(self, config: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Configurações do VozInPonto")
-        self.setMinimumWidth(380)
+        self.setWindowTitle("Configurações do PlenárioTV Cliente")
+        self.setMinimumWidth(400)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -139,7 +141,7 @@ class PontoConfigDialog(QDialog):
         form.addRow("Canal na Mesa XR16 (1–11):", self.spn_channel)
         form.addRow("Nome da Estação:", self.ed_name)
         form.addRow("Atalho Global (RegisterHotKey):", self.ed_hotkey)
-        form.addRow("IP Fixo do Core (Opcional):", self.ed_server_ip)
+        form.addRow("IP Fixo do PlenárioTV Core (Opcional):", self.ed_server_ip)
         layout.addLayout(form)
 
         btns = QDialogButtonBox(
@@ -164,8 +166,8 @@ class PontoConfigDialog(QDialog):
 
 class FloatingCoinWidget(QWidget):
     """
-    Moeda Flutuante de Microfone:
-    - Clique Esquerdo simples: alterna Mute/Unmute na XR16 via servidor.
+    Moeda Flutuante de Microfone do PlenárioTV Cliente:
+    - Clique Esquerdo simples: alterna Mute/Unmute na XR16 via PlenárioTV Core.
     - Duplo Clique Esquerdo: abre/restaura a Janela Principal de Vídeo.
     - Clique Direito + Arrastar: move a moeda livremente pela tela.
     - Clique Direito simples (sem arrastar): abre menu de contexto (Abrir Janela, Pedir a Palavra, Sair).
@@ -197,19 +199,17 @@ class FloatingCoinWidget(QWidget):
         self.setFixedSize(self.coin_size + 12, self.coin_size + 12)
         self.move(int(coin_cfg.get("x", 120)), int(coin_cfg.get("y", 120)))
         self.setToolTip(
-            "VozInPonto — Clique Esq: Microfone | Duplo Clique: Vídeo | Botão Dir: Mover / Menu"
+            "PlenárioTV Cliente — Clique Esq: Microfone | Duplo Clique: Vídeo | Botão Dir: Mover / Menu"
         )
 
         self._pix_on = self._load_coin_pixmap(coin_cfg.get("icon_on", "assets/mic_on.png"))
         self._pix_off = self._load_coin_pixmap(coin_cfg.get("icon_off", "assets/mic_off.png"))
 
-        # Controle de clique direito (arrastar vs menu de contexto)
         self._right_pressed = False
         self._right_dragged = False
         self._drag_start_global = QPoint()
         self._win_start_pos = QPoint()
 
-        # Discriminador suave entre Clique Esquerdo Simples vs Duplo Clique
         self._single_click_timer = QTimer(self)
         self._single_click_timer.setSingleShot(True)
         self._single_click_timer.setInterval(210)
@@ -245,7 +245,6 @@ class FloatingCoinWidget(QWidget):
             y = (self.height() - pix.height()) // 2
             p.drawPixmap(x, y, pix)
         else:
-            # Fallback vetorial nítido caso o PNG seja removido
             r = self.rect().adjusted(6, 6, -6, -6)
             bg = QColor("#166534") if self.mic_open else QColor("#1E2433")
             border = QColor("#22C55E") if self.mic_open else QColor("#EF4444")
@@ -276,7 +275,6 @@ class FloatingCoinWidget(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            # Inicia temporizador de clique simples; cancelado se vier duplo clique
             if not self._single_click_timer.isActive():
                 self._single_click_timer.start()
             event.accept()
@@ -362,8 +360,6 @@ class MiniFloatingWindow(QWidget):
     """
     Retângulo compacto sem bordas exibido quando a Janela Principal é minimizada ou
     perde foco para outras janelas.
-    - Arrastável pelo centro.
-    - Botões [Maximizar] (restaura janela principal) e [Fechar] (oculta mini-janela mantendo serviço ativo).
     """
 
     maximize_requested = Signal()
@@ -387,8 +383,7 @@ class MiniFloatingWindow(QWidget):
         self._dragging = False
         self._drag_offset = QPoint()
 
-        # QLabel de vídeo com setScaledContents(True) e tamanho mínimo > 0
-        self.lbl_video = QLabel("VOZIN • RETORNO AO VIVO", self)
+        self.lbl_video = QLabel("PLENÁRIOTV • RETORNO AO VIVO", self)
         self.lbl_video.setMinimumSize(160, 90)
         self.lbl_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_video.setScaledContents(True)
@@ -397,7 +392,6 @@ class MiniFloatingWindow(QWidget):
             "background-color:#0B0E15; color:#7CC6FE; font-weight:700; border:none;"
         )
 
-        # Botões sobrepostos no canto superior direito
         self.btn_max = QPushButton("⛶", self)
         self.btn_max.setToolTip("Maximizar (Restaurar Janela Principal)")
         self.btn_max.setFixedSize(28, 24)
@@ -483,7 +477,7 @@ class MiniFloatingWindow(QWidget):
 
 class ReturnVideoCanvas(QWidget):
     """
-    Exibe o stream de retorno vindo do VozInCore em um ``QLabel`` (16:9) +
+    Exibe o stream de retorno vindo do PlenárioTV Core em um ``QLabel`` (16:9) +
     Self-Preview Local (PiP) espelhado em ``QLabel`` dedicado com ``setScaledContents(True)``
     e tamanho mínimo > 0 no canto inferior direito.
     """
@@ -492,11 +486,11 @@ class ReturnVideoCanvas(QWidget):
         super().__init__(parent)
         self._return_img: Optional[QImage] = None
         self._local_pip_img: Optional[QImage] = None
-        self._status_overlay: str = "Aguardando sinal do VozInCore..."
+        self._status_overlay: str = "Aguardando sinal do PlenárioTV Core..."
         self.setMinimumSize(640, 360)
         self.setStyleSheet("background-color:#090C12;")
 
-        # 1) QLabel principal do vídeo de retorno do Core
+        # 1) QLabel principal do vídeo de retorno do PlenárioTV Core
         self.lbl_return = QLabel(self._status_overlay, self)
         self.lbl_return.setMinimumSize(320, 180)
         self.lbl_return.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -527,7 +521,6 @@ class ReturnVideoCanvas(QWidget):
             "background-color:rgba(10,15,25,195); color:#E2E8F0; font-size:8px; font-weight:700; border:none; border-radius:3px;"
         )
 
-        # Texto discreto de diagnóstico centralizado no PiP quando sem sinal ou brilho == 0
         self.lbl_pip_status = QLabel("", self.pip_frame)
         self.lbl_pip_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_pip_status.setWordWrap(True)
@@ -620,10 +613,10 @@ class ReturnVideoCanvas(QWidget):
 
 
 # =============================================================================
-# Janela Principal de Vídeo & Retorno + Orquestrador do VozInPonto
+# Janela Principal de Vídeo & Retorno + Orquestrador do PlenárioTV Cliente
 # =============================================================================
 
-class VozInPontoController(QMainWindow):
+class PlenarioTVClienteController(QMainWindow):
     def __init__(self, app: QApplication) -> None:
         super().__init__()
         self._app = app
@@ -639,8 +632,8 @@ class VozInPontoController(QMainWindow):
         self._quitting = False
         self._last_tx_ts = 0.0
 
-        self.setWindowTitle(f"VozInPonto — {self.station_name} (Canal {self.channel:02d})")
-        self.setWindowIcon(create_vector_app_icon("#22C55E", "VP"))
+        self.setWindowTitle(f"PlenárioTV Cliente — {self.station_name} (Canal {self.channel:02d})")
+        self.setWindowIcon(create_vector_app_icon("#22C55E", "PT"))
         self.resize(980, 620)
 
         # Sinais thread-safe
@@ -668,7 +661,7 @@ class VozInPontoController(QMainWindow):
         self.mini_win.dismissed.connect(self._on_mini_dismissed)
         self.mini_win.geometry_saved.connect(self._save_mini_position)
 
-        # Inicializa Rede (Auto-Discovery UDP 5000), Captura Warm Stream e Loopback WASAPI
+        # Inicializa Rede (Auto-Discovery UDP 5000), Captura Nativa QtMultimedia e Loopback WASAPI
         self._init_subsystems()
 
         # Integração Nativa Windows: RegisterHotKey (ZERO falsos positivos AV) + WTS_SESSION_LOCK
@@ -678,7 +671,6 @@ class VozInPontoController(QMainWindow):
             on_session_lock=self._on_win_session_lock,
             on_session_unlock=self._on_win_session_unlock,
         )
-        # Registra na janela da moeda (sempre existente mesmo com janela principal oculta)
         self._win32.attach_to_app(
             self._app,
             int(self.coin.winId()),
@@ -703,11 +695,11 @@ class VozInPontoController(QMainWindow):
         th = QHBoxLayout(top)
         th.setContentsMargins(10, 6, 10, 6)
 
-        self.lbl_station = QLabel(f"🎙️ {self.station_name} (CH {self.channel:02d})")
+        self.lbl_station = QLabel(f"🎙️ PlenárioTV Cliente • {self.station_name} (CH {self.channel:02d})")
         self.lbl_station.setStyleSheet("font-size:14px; font-weight:800; color:#38BDF8;")
         th.addWidget(self.lbl_station)
 
-        self.lbl_conn = QLabel("● Buscando VozInCore (UDP 5000)...")
+        self.lbl_conn = QLabel("● Buscando PlenárioTV Core (UDP 5000)...")
         self.lbl_conn.setObjectName("BadgeWarning")
         th.addWidget(self.lbl_conn)
 
@@ -722,11 +714,11 @@ class VozInPontoController(QMainWindow):
         th.addWidget(btn_cfg)
         root.addWidget(top)
 
-        # Canvas Central (Retorno do Core + PiP Espelhado Local)
+        # Canvas Central (Retorno do PlenárioTV Core + PiP Espelhado Local)
         self.canvas = ReturnVideoCanvas()
         root.addWidget(self.canvas, stretch=1)
 
-        # Barra Inferior de Controles (Microfone, Fonte, Som do PC, Pedir a Palavra)
+        # Barra Inferior de Controles (Microfone, Fonte QtMultimedia, Som do PC, Pedir a Palavra)
         bottom = QFrame()
         bottom.setObjectName("CardPanel")
         bh = QHBoxLayout(bottom)
@@ -738,21 +730,19 @@ class VozInPontoController(QMainWindow):
         self.btn_mic.clicked.connect(self._on_toggle_mic)
         bh.addWidget(self.btn_mic)
 
-        # Seletor de Fonte (Webcams / Tela Cheia / Janela Específica)
         bh.addWidget(QLabel("Fonte:"))
         self.cmb_source = QComboBox()
-        self.cmb_source.setMinimumWidth(220)
+        self.cmb_source.setMinimumWidth(230)
         self._populate_video_sources()
         self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
         bh.addWidget(self.cmb_source)
 
         btn_refresh_src = QPushButton("🔄")
         btn_refresh_src.setFixedWidth(34)
-        btn_refresh_src.setToolTip("Atualizar lista de Webcams e Janelas abertas")
+        btn_refresh_src.setToolTip("Atualizar lista de Câmeras (QtMultimedia) e Janelas abertas")
         btn_refresh_src.clicked.connect(self._populate_video_sources)
         bh.addWidget(btn_refresh_src)
 
-        # Checkbox [Compartilhar Som do PC] (Loopback WASAPI enviado apenas quando mic LIGADO)
         self.chk_pc_audio = QCheckBox("Compartilhar Som do PC")
         self.chk_pc_audio.setChecked(bool(self.config.get("audio", {}).get("share_pc_audio", False)))
         self.chk_pc_audio.setToolTip("Captura Loopback WASAPI (soundcard) — transmitido somente com microfone LIGADO")
@@ -761,7 +751,6 @@ class VozInPontoController(QMainWindow):
 
         bh.addStretch()
 
-        # Botão [✋ Pedir a Palavra] + Posição na Fila
         self.btn_floor = QPushButton("✋ Pedir a Palavra")
         self.btn_floor.setMinimumWidth(165)
         self.btn_floor.clicked.connect(self._on_toggle_floor_request)
@@ -777,27 +766,25 @@ class VozInPontoController(QMainWindow):
         self.cmb_source.blockSignals(True)
         self.cmb_source.clear()
 
-        # 1) Webcams locais disponíveis com nomes reais DirectShow (0..5, sem IR Camera)
-        webcams = enumerate_webcams(max_index=6)
-        for cam_idx, label in webcams:
-            self.cmb_source.addItem(f"📷 {label}", ("webcam", cam_idx, 0))
+        # 1) Câmeras nativas listadas via QMediaDevices.videoInputs() (device.description() direto)
+        cameras = enumerate_webcams()
+        for desc in cameras:
+            self.cmb_source.addItem(f"📷 {desc}", ("webcam", desc, 0))
 
         # 2) Tela Cheia (mss)
-        self.cmb_source.addItem("🖥️ Tela Cheia (Monitor Principal)", ("screen", 0, 0))
+        self.cmb_source.addItem("🖥️ Tela Cheia (Monitor Principal)", ("screen", "", 0))
 
         # 3) Janelas específicas abertas (Win32 EnumWindows)
         for hwnd, title in list_visible_windows()[:25]:
             short = title if len(title) <= 38 else title[:35] + "..."
-            self.cmb_source.addItem(f"🪟 Janela: {short}", ("window", 0, hwnd))
+            self.cmb_source.addItem(f"🪟 Janela: {short}", ("window", "", hwnd))
 
-        # Seleciona webcam padrão salva; se o índice salvo era uma IR Camera filtrada,
-        # seleciona automaticamente a primeira câmera RGB válida da lista!
         saved_type = self.config.get("video", {}).get("source_type", "webcam")
-        saved_idx = int(self.config.get("video", {}).get("camera_index", 0))
+        saved_name = str(self.config.get("video", {}).get("camera_name", "")).strip()
         matched = False
         for i in range(self.cmb_source.count()):
             data = self.cmb_source.itemData(i)
-            if data and data[0] == saved_type and (saved_type != "webcam" or data[1] == saved_idx):
+            if data and data[0] == saved_type and (saved_type != "webcam" or (saved_name and data[1] == saved_name)):
                 self.cmb_source.setCurrentIndex(i)
                 matched = True
                 break
@@ -805,11 +792,11 @@ class VozInPontoController(QMainWindow):
             self.cmb_source.setCurrentIndex(0)
             first_data = self.cmb_source.itemData(0)
             if first_data and first_data[0] == "webcam":
-                self.config.setdefault("video", {})["camera_index"] = int(first_data[1])
+                self.config.setdefault("video", {})["camera_name"] = str(first_data[1])
         self.cmb_source.blockSignals(False)
 
     # -------------------------------------------------------------------------
-    # Subsistemas: Rede Auto-Discovery, Warm Stream e Loopback WASAPI
+    # Subsistemas: Rede Auto-Discovery, Captura Nativa QtMultimedia e Loopback WASAPI
     # -------------------------------------------------------------------------
 
     def _init_subsystems(self) -> None:
@@ -828,11 +815,11 @@ class VozInPontoController(QMainWindow):
 
         self.capturer = LocalVideoCapturer(
             source_type=str(vid_cfg.get("source_type", "webcam")),
-            camera_index=int(vid_cfg.get("camera_index", 0)),
-            width=int(vid_cfg.get("capture_width", 640)),
-            height=int(vid_cfg.get("capture_height", 480)),
+            camera_name=str(vid_cfg.get("camera_name", "")),
+            width=int(vid_cfg.get("capture_width", 1280)),
+            height=int(vid_cfg.get("capture_height", 720)),
             fps=int(vid_cfg.get("live_fps", 25)),
-            on_frame=self._on_local_captured_rgb,
+            on_qimage=self._on_local_captured_qimage,
         )
         self.capturer.start()
 
@@ -844,33 +831,24 @@ class VozInPontoController(QMainWindow):
         self.audio_loopback.start()
 
     # -------------------------------------------------------------------------
-    # Pipeline de Vídeo: Warm Stream (< 100ms cut) & Self-Preview Espelhado (PiP)
+    # Pipeline de Vídeo: QtMultimedia QImage -> PiP + OpenCV JPEG Warm/Live Stream
     # -------------------------------------------------------------------------
 
-    def _on_local_captured_rgb(self, frame_rgb) -> None:
+    def _on_local_captured_qimage(self, qimg: QImage) -> None:
         """
-        Recebe cada quadro RGB contíguo da instância ÚNICA de VideoCapture (via CAMERA_REGISTRY):
-        1. Atualiza o QLabel do PiP espelhado localmente via QImage(...).copy() (zero tráfego de rede).
-        2. Em caso de ret==False ou frame.mean()==0, exibe status discreto centralizado ('Sem sinal no índice X').
-        3. Envia Warm Stream contínuo leve (muted) ou Live Stream imediato (unmuted/no ar).
+        Recebe cada ``QImage`` (Format_RGB888 já copiado via ``.copy()``) do ``QVideoSink``:
+        1. Exibe diretamente no QLabel do PiP espelhado localmente (zero tráfego de rede).
+        2. Redimensiona e comprime em JPEG via OpenCV apenas para envio UDP (Warm/Live Stream).
         """
         try:
-            import cv2  # type: ignore
-            import numpy as np  # type: ignore
-
             diag_msg = self.capturer.get_diagnostic_message()
             self.signals.pip_status_changed.emit(diag_msg)
 
-            # 1) Self-Preview local espelhado (PiP) — não espelha quando for aviso de diagnóstico
-            pip_rgb = cv2.resize(frame_rgb, (320, 180), interpolation=cv2.INTER_LINEAR)
-            if self.capturer.source_type == "webcam" and not diag_msg:
-                pip_rgb = cv2.flip(pip_rgb, 1)  # Espelhado horizontalmente
-            pip_rgb = np.ascontiguousarray(pip_rgb)
-            qimg = rgb_frame_to_qimage(pip_rgb)
-            if not qimg.isNull():
-                self.signals.local_preview_ready.emit(qimg)
+            # 1) Self-Preview Local (PiP) direto via QImage nativo Qt6
+            pip_img = qimg.mirrored(True, False) if (self.capturer.source_type == "webcam" and not diag_msg) else qimg
+            self.signals.local_preview_ready.emit(pip_img)
 
-            # 2) Transmissão Otimizada (Warm Stream vs Live Stream)
+            # 2) Transmissão Otimizada (Warm Stream vs Live Stream) via OpenCV JPEG
             if not self.net_client.connected:
                 return
 
@@ -884,17 +862,12 @@ class VozInPontoController(QMainWindow):
                 return
             self._last_tx_ts = now
 
-            tx_rgb = frame_rgb
-            if not is_live:
-                # Warm Stream leve em resolução compacta para manter buffer quente sem pesar na LAN
-                tx_rgb = cv2.resize(frame_rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
-
-            tx_bgr = cv2.cvtColor(tx_rgb, cv2.COLOR_RGB2BGR)
-            ok, enc = cv2.imencode(".jpg", tx_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_q])
-            if ok:
-                self.net_client.send_video_frame(enc.tobytes(), is_live=is_live)
+            tx_size = (960, 540) if is_live else (480, 270)
+            jpg_bytes = encode_qimage_to_jpeg(qimg, target_size=tx_size, quality=jpeg_q)
+            if jpg_bytes:
+                self.net_client.send_video_frame(jpg_bytes, is_live=is_live)
         except Exception as exc:
-            logger.debug("Erro no pipeline de vídeo local do VozInPonto: %s", exc)
+            logger.debug("Erro no pipeline de vídeo local do PlenárioTV Cliente: %s", exc)
 
     def _on_return_jpeg_bytes(self, jpeg_bytes: bytes) -> None:
         img = QImage.fromData(jpeg_bytes, "JPG")
@@ -907,13 +880,13 @@ class VozInPontoController(QMainWindow):
 
     def _on_connection_changed_ui(self, connected: bool, ip: str, role: str) -> None:
         if connected:
-            self.lbl_conn.setText(f"● Conectado ao Core ({ip} • {role})")
+            self.lbl_conn.setText(f"● Conectado ao PlenárioTV Core ({ip} • {role})")
             self.lbl_conn.setObjectName("BadgeConnected")
-            self.canvas.set_status_text(f"Conectado ao VozInCore ({ip}) — Aguardando vídeo...")
+            self.canvas.set_status_text(f"Conectado ao PlenárioTV Core ({ip}) — Aguardando vídeo...")
         else:
-            self.lbl_conn.setText("● Buscando VozInCore (UDP 5000)...")
+            self.lbl_conn.setText("● Buscando PlenárioTV Core (UDP 5000)...")
             self.lbl_conn.setObjectName("BadgeWarning")
-            self.canvas.set_status_text("Buscando servidor VozInCore automaticamente...")
+            self.canvas.set_status_text("Aguardando sinal do PlenárioTV Core...")
         self.lbl_conn.style().unpolish(self.lbl_conn)
         self.lbl_conn.style().polish(self.lbl_conn)
         self.coin.set_state(self.mic_open, connected, self.floor_position)
@@ -923,9 +896,7 @@ class VozInPontoController(QMainWindow):
         self.stream_mode = str(msg.get("stream_mode", "live" if self.mic_open else "warm"))
         self.floor_position = msg.get("floor_position")
 
-        # Áudio loopback WASAPI só é enviado quando microfone estiver LIGADO
         self.audio_loopback.mic_open = self.mic_open
-
         self.coin.set_state(self.mic_open, self.net_client.connected, self.floor_position)
         self._refresh_mic_and_floor_buttons()
 
@@ -966,7 +937,6 @@ class VozInPontoController(QMainWindow):
 
     def _on_toggle_mic(self) -> None:
         self.net_client.send_mic_toggle()
-        # Feedback visual imediato; confirmado/corrigido pelo próximo STATE_UPDATE da XR16
         if not self.net_client.connected:
             self.mic_open = not self.mic_open
             self.audio_loopback.mic_open = self.mic_open
@@ -980,10 +950,11 @@ class VozInPontoController(QMainWindow):
         data = self.cmb_source.currentData()
         if not data:
             return
-        src_type, cam_idx, hwnd = data
-        self.capturer.set_source(src_type, cam_idx, hwnd)
+        src_type, cam_name, hwnd = data
+        self.capturer.set_source(src_type, camera_name=str(cam_name), window_hwnd=int(hwnd))
         self.config["video"]["source_type"] = src_type
-        self.config["video"]["camera_index"] = cam_idx
+        if src_type == "webcam":
+            self.config["video"]["camera_name"] = str(cam_name)
         save_json_config("ponto_config.json", self.config)
 
     def _on_share_pc_audio_toggled(self, checked: bool) -> None:
@@ -1027,11 +998,10 @@ class VozInPontoController(QMainWindow):
             self.net_client.station_name = self.station_name
             self.net_client.fixed_server_ip = vals["fixed_server_ip"]
 
-            self.setWindowTitle(f"VozInPonto — {self.station_name} (Canal {self.channel:02d})")
-            self.lbl_station.setText(f"🎙️ {self.station_name} (CH {self.channel:02d})")
+            self.setWindowTitle(f"PlenárioTV Cliente — {self.station_name} (Canal {self.channel:02d})")
+            self.lbl_station.setText(f"🎙️ PlenárioTV Cliente • {self.station_name} (CH {self.channel:02d})")
             self.lbl_hotkey_info.setText(f"Atalho: {vals['hotkey'].upper()}")
 
-            # Re-registra atalho global via RegisterHotKey sem reiniciar
             self._win32.register_hotkey(vals["hotkey"])
 
     # -------------------------------------------------------------------------
@@ -1057,7 +1027,6 @@ class VozInPontoController(QMainWindow):
 
     def event(self, ev) -> bool:
         if ev.type() == QEvent.Type.WindowDeactivate and not self._quitting:
-            # Ao perder foco para outras janelas do Windows, exibe a Mini-Janela Flutuante
             if self.isVisible() and not self._mini_dismissed_by_user:
                 active = QApplication.activeWindow()
                 if active not in (self, self.coin, self.mini_win):
@@ -1068,7 +1037,6 @@ class VozInPontoController(QMainWindow):
         return super().event(ev)
 
     def closeEvent(self, event) -> None:
-        # Fechar a janela principal apenas oculta para a Moeda Flutuante; sair de verdade é pelo menu "Sair"
         if not self._quitting:
             event.ignore()
             self.hide()
@@ -1097,17 +1065,20 @@ class VozInPontoController(QMainWindow):
         self._app.quit()
 
 
+# Alias de compatibilidade
+VozInPontoController = PlenarioTVClienteController
+
+
 def main() -> int:
-    configure_logging("VozInPonto")
+    configure_logging("PlenarioTV_Cliente")
     elevate_process_priority()
 
     app = QApplication(sys.argv)
-    app.setApplicationName("VozInPonto")
-    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName("PlenárioTV Cliente")
     app.setStyleSheet(BROADCAST_DARK_QSS)
+    app.setQuitOnLastWindowClosed(False)
 
-    controller = VozInPontoController(app)
-    # Inicia exibindo a Moeda Flutuante (e opcionalmente a janela principal via --show)
+    controller = PlenarioTVClienteController(app)
     if "--show" in sys.argv:
         controller.show()
     return app.exec()
