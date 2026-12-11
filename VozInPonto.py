@@ -79,8 +79,8 @@ DEFAULT_PONTO_CONFIG: Dict[str, Any] = {
     "video": {
         "source_type": "webcam",
         "camera_index": 0,
-        "capture_width": 960,
-        "capture_height": 540,
+        "capture_width": 1280,
+        "capture_height": 720,
         "warm_fps": 6,
         "warm_jpeg_quality": 45,
         "live_fps": 25,
@@ -563,6 +563,7 @@ class VozInPontoController(QMainWindow):
         self.stream_mode = "warm"  # "warm" (leve contínuo) | "live" (alta taxa)
         self.floor_position: Optional[int] = None
         self._mini_dismissed_by_user = False
+        self._main_window_visible = False
         self._quitting = False
         self._last_tx_ts = 0.0
 
@@ -746,8 +747,8 @@ class VozInPontoController(QMainWindow):
         self.capturer = LocalVideoCapturer(
             source_type=str(vid_cfg.get("source_type", "webcam")),
             camera_index=int(vid_cfg.get("camera_index", 0)),
-            width=int(vid_cfg.get("capture_width", 960)),
-            height=int(vid_cfg.get("capture_height", 540)),
+            width=int(vid_cfg.get("capture_width", 1280)),
+            height=int(vid_cfg.get("capture_height", 720)),
             fps=int(vid_cfg.get("live_fps", 25)),
             on_frame=self._on_local_captured_bgr,
         )
@@ -766,19 +767,20 @@ class VozInPontoController(QMainWindow):
 
     def _on_local_captured_bgr(self, frame_bgr) -> None:
         """
-        Recebe cada quadro capturado localmente em thread dedicada:
-        1. Atualiza PiP espelhado localmente (zero tráfego de rede).
+        Recebe cada quadro da instância ÚNICA de VideoCapture (via CAMERA_REGISTRY):
+        1. Atualiza PiP espelhado localmente (zero tráfego de rede, mesma captura única).
         2. Envia Warm Stream contínuo leve (muted) ou Live Stream imediato (unmuted/no ar).
         """
         try:
             import cv2  # type: ignore
+            import numpy as np  # type: ignore
 
             # 1) Self-Preview local espelhado (PiP) somente quando janela principal estiver visível
-            if self.isVisible() and not self.isMinimized():
+            if self._main_window_visible:
                 pip_bgr = cv2.resize(frame_bgr, (320, 180), interpolation=cv2.INTER_LINEAR)
                 if self.capturer.source_type == "webcam":
                     pip_bgr = cv2.flip(pip_bgr, 1)  # Espelhado horizontalmente
-                pip_rgb = cv2.cvtColor(pip_bgr, cv2.COLOR_BGR2RGB)
+                pip_rgb = np.ascontiguousarray(cv2.cvtColor(pip_bgr, cv2.COLOR_BGR2RGB))
                 qimg = QImage(
                     pip_rgb.data, 320, 180, 320 * 3, QImage.Format.Format_RGB888
                 ).copy()
@@ -948,9 +950,19 @@ class VozInPontoController(QMainWindow):
     # Comportamento de Mini-Janela Flutuante ao Minimizar ou Perder Foco
     # -------------------------------------------------------------------------
 
+    def showEvent(self, event) -> None:
+        self._main_window_visible = True
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._main_window_visible = False
+        super().hideEvent(event)
+
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.Type.WindowStateChange:
-            if self.isMinimized() and not self._quitting and not self._mini_dismissed_by_user:
+            minimized = self.isMinimized()
+            self._main_window_visible = self.isVisible() and not minimized
+            if minimized and not self._quitting and not self._mini_dismissed_by_user:
                 self.mini_win.show()
                 self.mini_win.raise_()
         super().changeEvent(event)

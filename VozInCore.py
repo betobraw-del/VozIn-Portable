@@ -97,6 +97,7 @@ from vozin.video_pipeline import (
     RtspFfmpegOutput,
     VirtualCamOutput,
     apply_ptz_and_color,
+    enumerate_webcams,
     make_placeholder_frame,
 )
 from vozin.win32_native import Win32NativeBridge
@@ -844,6 +845,19 @@ class VozInCoreWindow(QMainWindow):
         zoom_row.addWidget(self.lbl_zoom_val)
         ptz_v.addLayout(zoom_row)
 
+        cam_row = QHBoxLayout()
+        cam_row.addWidget(QLabel("Câmera Local:"))
+        self.cmb_local_cam = QComboBox()
+        self._populate_local_cameras()
+        self.cmb_local_cam.currentIndexChanged.connect(self._on_local_cam_changed)
+        btn_refresh_cam = QPushButton("🔄")
+        btn_refresh_cam.setFixedWidth(32)
+        btn_refresh_cam.setToolTip("Atualizar webcams locais (DirectShow)")
+        btn_refresh_cam.clicked.connect(self._populate_local_cameras)
+        cam_row.addWidget(self.cmb_local_cam, stretch=1)
+        cam_row.addWidget(btn_refresh_cam)
+        ptz_v.addLayout(cam_row)
+
         btn_reset_ptz = QPushButton("↺ Resetar PTZ & Imagem")
         btn_reset_ptz.clicked.connect(self._reset_ptz_and_color)
         ptz_v.addWidget(btn_reset_ptz)
@@ -1413,7 +1427,7 @@ class VozInCoreWindow(QMainWindow):
                 raw_bgr = make_placeholder_frame(self.out_w, self.out_h, f"VOZINCORE • {src_label}")
 
             graded_bgr = apply_ptz_and_color(raw_bgr, self.ptz_settings, (self.out_w, self.out_h))
-            rgb = cv2.cvtColor(graded_bgr, cv2.COLOR_BGR2RGB)
+            rgb = np.ascontiguousarray(cv2.cvtColor(graded_bgr, cv2.COLOR_BGR2RGB))
             base_qimg = QImage(
                 rgb.data, self.out_w, self.out_h, self.out_w * 3, QImage.Format.Format_RGB888
             ).copy()
@@ -1767,6 +1781,28 @@ class VozInCoreWindow(QMainWindow):
         self.sld_saturation.setValue(0)
         self.sld_temperature.setValue(0)
         self.sld_gamma.setValue(100)
+
+    def _populate_local_cameras(self) -> None:
+        self.cmb_local_cam.blockSignals(True)
+        self.cmb_local_cam.clear()
+        saved_idx = int(self.config.get("local_camera_index", 0))
+        for cam_idx, label in enumerate_webcams(max_index=5):
+            self.cmb_local_cam.addItem(f"📷 {label}", cam_idx)
+        pos = self.cmb_local_cam.findData(saved_idx)
+        if pos >= 0:
+            self.cmb_local_cam.setCurrentIndex(pos)
+        self.cmb_local_cam.blockSignals(False)
+
+    def _on_local_cam_changed(self) -> None:
+        cam_idx = self.cmb_local_cam.currentData()
+        if cam_idx is None:
+            return
+        idx = int(cam_idx)
+        self.config["local_camera_index"] = idx
+        if hasattr(self, "local_capturer"):
+            self.local_capturer.set_source("webcam", camera_index=idx)
+        save_json_config("core_config.json", self.config)
+        self.statusBar().showMessage(f"Câmera local do servidor alterada para Webcam {idx} (DirectShow 1280x720 MJPG).", 4000)
 
     # -------------------------------------------------------------------------
     # Ações CG Studio & Monitor Visual Interativo
