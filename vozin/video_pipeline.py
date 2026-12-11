@@ -16,7 +16,9 @@ Principais responsabilidades:
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import shutil
 import subprocess
 import threading
@@ -182,29 +184,116 @@ def apply_ptz_and_color(frame_rgb, settings: PTZImageSettings, out_size: Tuple[i
     return np.ascontiguousarray(img)
 
 
-def make_placeholder_frame(width: int = 1280, height: int = 720, title: str = "VOZIN • SEM SINAL DE CÂMERA"):
-    """Gera quadro elegante de standby em RGB contíguo quando não há webcam física conectada."""
+def make_placeholder_frame(
+    width: int = 640,
+    height: int = 480,
+    title: str = "Sem sinal de video",
+    subtitle: str = "",
+):
+    """Gera quadro discreto centralizado em RGB contíguo (nunca tela preta silenciosa)."""
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 
-    frame = np.zeros((height, width, 3), dtype=np.uint8)
-    frame[:, :] = (15, 18, 24)  # RGB escuro broadcast
-    cv2.rectangle(frame, (40, 40), (width - 40, height - 40), (38, 44, 58), 2)
-    cv2.putText(
-        frame,
-        title,
-        (max(50, width // 2 - 280), height // 2),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        1.0,
-        (0, 168, 232),
-        2,
-        cv2.LINE_AA,
+    w = max(160, int(width))
+    h = max(90, int(height))
+    frame = np.zeros((h, w, 3), dtype=np.uint8)
+    frame[:, :] = (16, 20, 28)  # RGB escuro broadcast
+    cv2.rectangle(frame, (12, 12), (w - 12, h - 12), (46, 56, 74), 1)
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.45, min(0.95, w / 820.0))
+    thickness = 2 if w >= 640 else 1
+
+    # Remove acentos para compatibilidade total com cv2.putText (ASCII)
+    clean_title = (
+        title.replace("í", "i").replace("Í", "I")
+        .replace("á", "a").replace("ã", "a").replace("â", "a")
+        .replace("é", "e").replace("ê", "e")
+        .replace("ó", "o").replace("ô", "o").replace("õ", "o")
+        .replace("ú", "u").replace("ç", "c")
     )
+    (tw, th), _ = cv2.getTextSize(clean_title, font, scale, thickness)
+    tx = max(16, (w - tw) // 2)
+    ty = (h + th) // 2 - (10 if subtitle else 0)
+    cv2.putText(frame, clean_title, (tx, ty), font, scale, (190, 208, 232), thickness, cv2.LINE_AA)
+
+    if subtitle:
+        clean_sub = (
+            subtitle.replace("í", "i").replace("á", "a").replace("ã", "a")
+            .replace("é", "e").replace("ó", "o").replace("ú", "u").replace("ç", "c")
+        )
+        sub_scale = max(0.38, scale * 0.72)
+        (sw, sh), _ = cv2.getTextSize(clean_sub, font, sub_scale, 1)
+        sx = max(16, (w - sw) // 2)
+        sy = min(h - 18, ty + sh + 16)
+        cv2.putText(frame, clean_sub, (sx, sy), font, sub_scale, (120, 142, 170), 1, cv2.LINE_AA)
+
     return np.ascontiguousarray(frame)
 
 
-DEFAULT_CAPTURE_WIDTH = 1280
-DEFAULT_CAPTURE_HEIGHT = 720
+DEFAULT_CAPTURE_WIDTH = 640
+DEFAULT_CAPTURE_HEIGHT = 480
+
+_IR_CAMERA_RE = re.compile(r"\b(ir|infrared|windows\s+hello|depth)\b", re.IGNORECASE)
+
+# Script PowerShell C# DirectShow COM (ICreateDevEnum + CLSID_VideoInputDeviceCategory)
+# Fallback zero-dependência caso pygrabber não esteja instalado no Windows
+_PS_DSHOW_ENUM_SCRIPT = r"""
+$code = @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public class DShowEnum {
+    [ComImport, Guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ICreateDevEnum {
+        [PreserveSig]
+        int CreateClassEnumerator(ref Guid pType, out IEnumMoniker ppEnumMoniker, int dwFlags);
+    }
+
+    [ComImport, Guid("55272A00-42CB-11CE-8135-00AA004BB851"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyBag {
+        [PreserveSig]
+        int Read([MarshalAs(UnmanagedType.LPWStr)] string pszPropName, out object pVar, IntPtr pErrorLog);
+    }
+
+    public static string[] ListDevices() {
+        var list = new List<string>();
+        Guid clsidDevEnum = new Guid("62BE5D10-60EB-11d0-BD3B-00A0C911CE86");
+        Guid clsidVideoIn = new Guid("860BB310-5D01-11d0-BD3B-00A0C911CE86");
+        Guid iidBag = new Guid("55272A00-42CB-11CE-8135-00AA004BB851");
+        Type t = Type.GetTypeFromCLSID(clsidDevEnum);
+        ICreateDevEnum devEnum = (ICreateDevEnum)Activator.CreateInstance(t);
+        IEnumMoniker enumMon;
+        if (devEnum.CreateClassEnumerator(ref clsidVideoIn, out enumMon, 0) != 0 || enumMon == null)
+            return list.ToArray();
+        IMoniker[] mon = new IMoniker[1];
+        IntPtr fetched = IntPtr.Zero;
+        while (enumMon.Next(1, mon, fetched) == 0 && mon[0] != null) {
+            try {
+                object bagObj;
+                mon[0].BindToStorage(null, null, ref iidBag, out bagObj);
+                IPropertyBag bag = (IPropertyBag)bagObj;
+                object val;
+                if (bag.Read("FriendlyName", out val, IntPtr.Zero) == 0 && val != null)
+                    list.Add(val.ToString());
+                else
+                    list.Add("Camera");
+            } catch {
+                list.Add("Camera");
+            }
+            Marshal.ReleaseComObject(mon[0]);
+        }
+        Marshal.ReleaseComObject(enumMon);
+        Marshal.ReleaseComObject(devEnum);
+        return list.ToArray();
+    }
+}
+"@
+Add-Type -TypeDefinition $code -Language CSharp | Out-Null
+[DShowEnum]::ListDevices() | ConvertTo-Json -Compress
+"""
 
 
 def _is_windows() -> bool:
@@ -214,90 +303,156 @@ def _is_windows() -> bool:
     return sys.platform == "win32" or os.name == "nt"
 
 
-def _has_non_black_signal(cap, attempts: int = 4) -> bool:
-    """Lê até ``attempts`` quadros verificando se há imagem real (não totalmente preta)."""
-    for _ in range(max(1, attempts)):
-        ok, frame = cap.read()
-        if ok and frame is not None and frame.size > 0 and int(frame.max()) > 0:
-            return True
-        time.sleep(0.04)
-    return False
+def is_infrared_camera_name(name: str) -> bool:
+    """Retorna True para câmeras infravermelhas / Windows Hello / Depth que entregam tela preta."""
+    if not name:
+        return False
+    low = name.lower()
+    if "ir camera" in low or "infrared" in low or "windows hello" in low:
+        return True
+    return bool(_IR_CAMERA_RE.search(name))
+
+
+def get_dshow_camera_names(max_index: int = 6) -> Dict[int, str]:
+    """
+    Mapeia os nomes reais das câmeras DirectShow do Windows (ex.: ``'Logitech Brio'``,
+    ``'HP HD Camera'``) para seus índices exatos (0 a ``max_index - 1``):
+    1. Preferencial: ``pygrabber`` (``FilterGraph().get_input_devices()``).
+    2. Fallback automático: DirectShow COM (``ICreateDevEnum``) via PowerShell sem console.
+    """
+    if not _is_windows():
+        return {}
+
+    # 1) pygrabber — ordem exata do grafo DirectShow (0, 1, 2, ...)
+    try:
+        from pygrabber.dshow_graph import FilterGraph  # type: ignore
+
+        graph = FilterGraph()
+        devices = graph.get_input_devices() or []
+        mapping = {
+            idx: str(name).strip()
+            for idx, name in enumerate(devices[:max_index])
+            if str(name).strip()
+        }
+        if mapping:
+            logger.info("Câmeras DirectShow detectadas via pygrabber: %s", mapping)
+            return mapping
+    except ImportError:
+        logger.debug("pygrabber não instalado; tentando fallback DirectShow COM via PowerShell.")
+    except Exception as exc:
+        logger.debug("Erro ao listar câmeras via pygrabber: %s", exc)
+
+    # 2) Fallback DirectShow COM via PowerShell (mesma ordem CLSID_VideoInputDeviceCategory)
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_DSHOW_ENUM_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            creationflags=creationflags,
+        )
+        raw = (proc.stdout or "").strip()
+        if proc.returncode == 0 and raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, str):
+                parsed = [parsed]
+            if isinstance(parsed, list):
+                mapping = {
+                    idx: str(name).strip()
+                    for idx, name in enumerate(parsed[:max_index])
+                    if str(name).strip()
+                }
+                if mapping:
+                    logger.info("Câmeras DirectShow detectadas via COM/PowerShell: %s", mapping)
+                    return mapping
+    except Exception as exc:
+        logger.debug("Fallback DirectShow PowerShell indisponível: %s", exc)
+
+    return {}
+
+
+def _frame_brightness_mean(frame) -> float:
+    """Calcula a média de brilho do quadro com segurança (0.0 se vazio/inválido)."""
+    if frame is None or getattr(frame, "size", 0) == 0:
+        return 0.0
+    try:
+        return float(frame.mean())
+    except Exception:
+        return 0.0
 
 
 def open_dshow_capture(
     index: int,
-    width: int = DEFAULT_CAPTURE_WIDTH,
-    height: int = DEFAULT_CAPTURE_HEIGHT,
+    width: int = 0,
+    height: int = 0,
     fps: int = 25,
-    warmup_frames: int = 3,
+    warmup_frames: int = 15,
 ):
     """
-    Abre uma webcam garantindo no Windows o backend DirectShow (``cv2.CAP_DSHOW``):
-    1. Lê o primeiro frame ANTES de forçar ``CAP_PROP_FOURCC`` (evita travar filtro DirectShow
-       de webcams Logitech com LED aceso e imagem preta).
-    2. Configura ``1280x720`` e aplica ``MJPG`` verificando se os quadros permanecem não-pretos;
-       se algum driver UVC retornar imagem preta após forçar MJPG, reabre automaticamente no
-       formato nativo DirectShow em ``1280x720``.
+    Abre uma webcam com ``cv2.VideoCapture(idx, cv2.CAP_DSHOW)`` no Windows:
+    1. **NÃO** força ``CAP_PROP_FOURCC`` antes de testar a leitura.
+    2. Abre em resolução nativa padrão (``640x480`` se não forçada) e executa loop de
+       aquecimento descartando até **15 frames iniciais** ou frames com média de brilho
+       ``frame.mean() < 1.0`` (acordando Logitech Brio / HP HD Camera no DirectShow).
+    3. Somente se todos os 15 frames nativos falharem ou ficarem pretos, tenta MJPG como
+       recuperação secundária.
     """
     import cv2  # type: ignore
 
     idx = int(index)
     win = _is_windows()
-    target_w = int(width) if width > 0 else DEFAULT_CAPTURE_WIDTH
-    target_h = int(height) if height > 0 else DEFAULT_CAPTURE_HEIGHT
-    target_fps = max(5, int(fps))
 
-    def _raw_open():
-        c = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if win else cv2.VideoCapture(idx)
-        if c is None or not c.isOpened():
-            if c is not None:
-                c.release()
-            return None
-        return c
-
-    cap = _raw_open()
-    if cap is None:
+    cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW) if win else cv2.VideoCapture(idx)
+    if cap is None or not cap.isOpened():
+        if cap is not None:
+            cap.release()
         return None
 
-    # Passo 1: Lê frame inicial ANTES de forçar FOURCC para inicializar o grafo DirectShow
-    cap.read()
-
-    # Passo 2: Define resolução 1280x720 e FPS
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
-    cap.set(cv2.CAP_PROP_FPS, target_fps)
+    # Mantém resolução nativa padrão (ou 640x480 seguro) SEM forçar CAP_PROP_FOURCC antes da leitura
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    if width > 0 and height > 0 and (width <= 640 and height <= 480):
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
 
-    # Passo 3: Tenta MJPG após a primeira leitura e valida se há sinal não-preto
-    mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
-    cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
-    used_mode = "MJPG"
+    got_signal = False
+    warmup_count = max(1, int(warmup_frames))
+    for _ in range(warmup_count):
+        ok, frame = cap.read()
+        if ok and frame is not None and frame.size > 0 and _frame_brightness_mean(frame) >= 1.0:
+            got_signal = True
+            break
+        time.sleep(0.04)
 
-    if not _has_non_black_signal(cap, attempts=max(3, int(warmup_frames))):
-        # Fallback seguro para drivers Logitech que devolvem quadro preto ao trocar FOURCC
+    used_mode = "NATIVO"
+
+    # Recuperação secundária: tenta MJPG APENAS se os 15 quadros nativos ficaram sem sinal/pretos
+    if not got_signal:
         logger.warning(
-            "Webcam %d retornou quadro preto após forçar MJPG; reabrindo em formato nativo DirectShow.",
+            "Webcam %d sem sinal nos %d frames iniciais nativos (mean < 1.0); tentando recuperação MJPG.",
             idx,
+            warmup_count,
         )
-        cap.release()
-        cap = _raw_open()
-        if cap is None:
-            return None
-        cap.read()
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
-        cap.set(cv2.CAP_PROP_FPS, target_fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        _has_non_black_signal(cap, attempts=max(3, int(warmup_frames)))
-        used_mode = "NATIVO"
+        mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+        cap.set(cv2.CAP_PROP_FOURCC, mjpg_fourcc)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, DEFAULT_CAPTURE_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, DEFAULT_CAPTURE_HEIGHT)
+        for _ in range(10):
+            ok, frame = cap.read()
+            if ok and frame is not None and frame.size > 0 and _frame_brightness_mean(frame) >= 1.0:
+                got_signal = True
+                used_mode = "MJPG"
+                break
+            time.sleep(0.04)
 
     logger.info(
-        "Webcam %d aberta (backend=%s, %.0fx%.0f, modo=%s).",
+        "Webcam %d aberta (backend=%s, %.0fx%.0f, modo=%s, sinal=%s).",
         idx,
         "CAP_DSHOW" if win else "DEFAULT",
         cap.get(cv2.CAP_PROP_FRAME_WIDTH),
         cap.get(cv2.CAP_PROP_FRAME_HEIGHT),
         used_mode,
+        "OK" if got_signal else "SEM_SINAL",
     )
     return cap
 
@@ -317,8 +472,8 @@ class _SharedCameraStream:
         fps: int = 25,
     ) -> None:
         self.camera_index = int(camera_index)
-        self.width = int(width)
-        self.height = int(height)
+        self.width = int(width) if width > 0 else DEFAULT_CAPTURE_WIDTH
+        self.height = int(height) if height > 0 else DEFAULT_CAPTURE_HEIGHT
         self.fps = max(5, int(fps))
 
         self._lock = threading.Lock()
@@ -326,6 +481,7 @@ class _SharedCameraStream:
         self._running = False
         self._paused = False
         self._latest_frame = None
+        self._diagnostic_msg: str = ""
         self._thread: Optional[threading.Thread] = None
 
     def add_subscriber(self, sub_id: int, callback: Callable[[Any], None]) -> None:
@@ -361,6 +517,10 @@ class _SharedCameraStream:
     def get_latest_frame(self):
         with self._lock:
             return self._latest_frame
+
+    def get_diagnostic_message(self) -> str:
+        with self._lock:
+            return self._diagnostic_msg
 
     def is_active(self) -> bool:
         with self._lock:
@@ -401,35 +561,53 @@ class _SharedCameraStream:
                         width=self.width,
                         height=self.height,
                         fps=self.fps,
+                        warmup_frames=15,
                     )
                     consecutive_failures = 0
 
                 frame_rgb = None
+                diag_msg = ""
+
                 if cap is not None:
                     ok, raw = cap.read()
-                    if ok and raw is not None and raw.size > 0:
+                    mean_val = _frame_brightness_mean(raw) if ok else 0.0
+                    if ok and raw is not None and raw.size > 0 and mean_val >= 1.0:
                         frame_rgb = bgr_to_contiguous_rgb(raw)
                         consecutive_failures = 0
+                        diag_msg = ""
                     else:
                         consecutive_failures += 1
-                        if consecutive_failures >= 15:
+                        diag_msg = f"Sem sinal no índice {self.camera_index}"
+                        frame_rgb = make_placeholder_frame(
+                            self.width,
+                            self.height,
+                            title=diag_msg,
+                            subtitle="Verifique se outra aplicacao usa esta camera ou troque a fonte",
+                        )
+                        if consecutive_failures >= 30:
                             logger.warning(
-                                "Webcam %d falhou %d leituras consecutivas; reabrindo...",
+                                "Webcam %d sem sinal (%d leituras consecutivas); reabrindo...",
                                 self.camera_index,
                                 consecutive_failures,
                             )
                             cap.release()
                             cap = None
                             consecutive_failures = 0
-
-                if frame_rgb is None and cap is None:
+                else:
+                    diag_msg = f"Sem sinal no índice {self.camera_index}"
                     frame_rgb = make_placeholder_frame(
-                        self.width, self.height, f"WEBCAM {self.camera_index} INDISPONIVEL"
+                        self.width,
+                        self.height,
+                        title=diag_msg,
+                        subtitle="Dispositivo indisponivel ou ocupado",
                     )
 
-                if frame_rgb is not None:
-                    with self._lock:
+                with self._lock:
+                    self._diagnostic_msg = diag_msg
+                    if frame_rgb is not None:
                         self._latest_frame = frame_rgb
+
+                if frame_rgb is not None:
                     for cb in subs:
                         try:
                             cb(frame_rgb)
@@ -509,18 +687,41 @@ class SharedCameraRegistry:
             stream = self._streams.get(int(camera_index))
         return stream.get_latest_frame() if stream is not None else None
 
+    def get_diagnostic_message(self, camera_index: int) -> str:
+        with self._lock:
+            stream = self._streams.get(int(camera_index))
+        return stream.get_diagnostic_message() if stream is not None else ""
+
 
 CAMERA_REGISTRY = SharedCameraRegistry()
 
 
-def enumerate_webcams(max_index: int = 5) -> List[Tuple[int, str]]:
+def enumerate_webcams(max_index: int = 6) -> List[Tuple[int, str]]:
     """
-    Enumera webcams locais disponíveis usando obrigatoriamente ``cv2.CAP_DSHOW`` no Windows.
+    Lista webcams disponíveis mapeando os nomes reais DirectShow (ex.: ``'Logitech Brio'``,
+    ``'HP HD Camera'``) aos índices exatos ``0..5`` via ``pygrabber`` (ou DirectShow COM),
+    filtrando automaticamente dispositivos infravermelhos (``IR Camera`` / Windows Hello).
 
-    Se um índice já estiver aberto no ``CAMERA_REGISTRY``, lista-o diretamente SEM abrir
-    uma segunda instância de ``VideoCapture`` (evitando conflito DirectShow / tela preta).
+    Se não houver lista DirectShow (ex.: Linux), realiza varredura segura via OpenCV
+    sem reabrir índices já ativos no ``CAMERA_REGISTRY``.
     """
     cams: List[Tuple[int, str]] = []
+
+    # 1) No Windows, obtém nomes reais exatos dos dispositivos DirectShow (índices 0..5)
+    dshow_names = get_dshow_camera_names(max_index=max_index)
+    if dshow_names:
+        for idx in sorted(dshow_names.keys()):
+            if idx >= max_index:
+                continue
+            name = dshow_names[idx]
+            if is_infrared_camera_name(name):
+                logger.info("Ignorando dispositivo infravermelho DirectShow [%d]: %s", idx, name)
+                continue
+            cams.append((idx, f"{name} (Índice {idx})"))
+        if cams:
+            return cams
+
+    # 2) Fallback OpenCV (quando sem nomes DirectShow ou fora do Windows)
     try:
         import cv2  # type: ignore
 
@@ -617,8 +818,8 @@ class LocalVideoCapturer:
         if cb:
             try:
                 cb(frame)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Erro no callback LocalVideoCapturer: %s", exc)
 
     def set_source(self, source_type: str, camera_index: int = 0, window_hwnd: int = 0) -> None:
         with self._lock:
@@ -650,6 +851,12 @@ class LocalVideoCapturer:
     def get_latest_frame(self):
         with self._lock:
             return self._latest_frame
+
+    def get_diagnostic_message(self) -> str:
+        with self._lock:
+            if self.source_type == "webcam":
+                return CAMERA_REGISTRY.get_diagnostic_message(self.camera_index)
+            return ""
 
     def start(self) -> None:
         with self._lock:
