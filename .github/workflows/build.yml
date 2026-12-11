@@ -1,4 +1,4 @@
-name: Gerar Executaveis VozIn
+name: Gerar Executaveis PlenarioTV
 on: [workflow_dispatch]
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
           $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
           if ($req) { pip install -r $req.FullName }
           pip install pyinstaller pillow
-      - name: Organizar pacote vozin e compilar com icones
+      - name: Organizar pacote e compilar PlenarioTV com icones
         run: |
           $ErrorActionPreference = "Stop"
           $coreFile = Get-ChildItem -Recurse -Filter "VozInCore.py" | Select-Object -First 1
@@ -24,7 +24,6 @@ jobs:
           $srcDir = $coreFile.DirectoryName
           Set-Location $srcDir
 
-          # Garante pacote vozin e submodulos
           New-Item -ItemType Directory -Force -Path "vozin"
           New-Item -ItemType File -Force -Path "vozin\__init__.py"
           
@@ -37,23 +36,22 @@ jobs:
               $hiddenImports += "--hidden-import=vozin.$modName"
           }
 
-          # Define argumentos de icone se os arquivos existirem em assets/
           $iconCoreArg = @()
           if (Test-Path "assets\core.ico") { $iconCoreArg = @("--icon=assets\core.ico") }
 
           $iconPontoArg = @()
           if (Test-Path "assets\ponto.ico") { $iconPontoArg = @("--icon=assets\ponto.ico") }
 
-          pyinstaller --noconfirm --onedir --windowed @iconCoreArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInCore $coreFile.Name
-          pyinstaller --noconfirm --onedir --windowed @iconPontoArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name VozInPonto $pontoFile.Name
+          pyinstaller --noconfirm --onedir --windowed @iconCoreArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name PlenarioTV_Core $coreFile.Name
+          pyinstaller --noconfirm --onedir --windowed @iconPontoArg --paths . --collect-all vozin --add-data "vozin;vozin" @hiddenImports --name PlenarioTV_Cliente $pontoFile.Name
           
-          New-Item -ItemType Directory -Force -Path "dist_final\VozIn_Portable"
-          Copy-Item -Path "dist\VozInCore\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
-          Copy-Item -Path "dist\VozInPonto\*" -Destination "dist_final\VozIn_Portable\" -Recurse -Force
-          if (Test-Path "config") { Copy-Item -Path "config" -Destination "dist_final\VozIn_Portable\" -Recurse -Force }
-          if (Test-Path "assets") { Copy-Item -Path "assets" -Destination "dist_final\VozIn_Portable\" -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path "dist_final\PlenarioTV_Portable"
+          Copy-Item -Path "dist\PlenarioTV_Core\*" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force
+          Copy-Item -Path "dist\PlenarioTV_Cliente\*" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force
+          if (Test-Path "config") { Copy-Item -Path "config" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force }
+          if (Test-Path "assets") { Copy-Item -Path "assets" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force }
       - name: Salvar ZIP para Download
         uses: actions/upload-artifact@v4
         with:
-          name: VozIn_Portable_Windows
-          path: "**/dist_final/VozIn_Portable/"
+          name: PlenarioTV_Portable_Windows
+          path: "**/dist_final/PlenarioTV_Portable/"
