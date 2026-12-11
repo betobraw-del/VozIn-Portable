@@ -97,8 +97,10 @@ from vozin.video_pipeline import (
     RtspFfmpegOutput,
     VirtualCamOutput,
     apply_ptz_and_color,
+    bgr_to_contiguous_rgb,
     enumerate_webcams,
     make_placeholder_frame,
+    rgb_frame_to_qimage,
 )
 from vozin.win32_native import Win32NativeBridge
 
@@ -351,9 +353,9 @@ class ProgramMonitorWidget(QWidget):
     """
     Monitor de Programa 16:9 + Editor Visual Interativo de CG.
 
-    Permite clicar e arrastar diretamente sobre o vídeo ao vivo qualquer uma das 5 camadas
-    (CG 1, CG 2, Selo/Logo PNG, Relógio, Cronômetro), atualizando em tempo real as coordenadas
-    virtuais (X, Y) em 1920x1080 e notificando o CG Studio.
+    Renderiza o vídeo composto (PGM + 5 camadas CG + guias de edição) em um ``QLabel``
+    dedicado com ``setScaledContents(True)``, tamanho mínimo > 0 e ``QPixmap.fromImage(...).scaled(...)``,
+    preservando manipulação direta com o mouse (clique e arraste de CG 1, CG 2, Selo, Relógio e Cronômetro).
     """
 
     layer_selected = Signal(str)
@@ -369,24 +371,25 @@ class ProgramMonitorWidget(QWidget):
         self._active_source_label: str = "CÂMERA LOCAL (PLENÁRIO)"
         self._dragging_layer: Optional[str] = None
         self._drag_offset_v = QPointF(0.0, 0.0)
-        self._display_rect = QRectF(0, 0, 1280, 720)
+        self._display_rect = QRectF(0, 0, 640, 360)
 
         self.setMinimumSize(640, 360)
         self.setMouseTracking(True)
+        self.setStyleSheet("background-color:#080A0F;")
 
-    def set_frame_and_label(self, qimage: QImage, source_label: str) -> None:
-        self._video_qimage = qimage
-        self._active_source_label = source_label
-        self.update()
-
-    def set_selected_layer(self, key: str) -> None:
-        self.selected_layer = key
-        self.update()
+        # QLabel de exibição do Monitor PGM com tamanho mínimo > 0 e setScaledContents(True)
+        self.lbl_monitor = QLabel("VOZINCORE • INICIALIZANDO MONITOR...", self)
+        self.lbl_monitor.setMinimumSize(320, 180)
+        self.lbl_monitor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_monitor.setScaledContents(True)
+        self.lbl_monitor.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_monitor.setStyleSheet(
+            "background-color:#111520; color:#38BDF8; font-weight:700; border:1px solid #2A3347;"
+        )
+        self._update_label_geometry()
 
     def _compute_16_9_rect(self) -> QRectF:
-        w, h = float(self.width()), float(self.height())
-        if w <= 1 or h <= 1:
-            return QRectF(0, 0, 16, 9)
+        w, h = float(max(320, self.width())), float(max(180, self.height()))
         target_ratio = 16.0 / 9.0
         if (w / h) > target_ratio:
             dh = h
@@ -399,6 +402,73 @@ class ProgramMonitorWidget(QWidget):
             dx = 0.0
             dy = (h - dh) / 2.0
         return QRectF(dx, dy, dw, dh)
+
+    def _update_label_geometry(self) -> None:
+        self._display_rect = self._compute_16_9_rect()
+        self.lbl_monitor.setGeometry(
+            int(round(self._display_rect.x())),
+            int(round(self._display_rect.y())),
+            max(320, int(round(self._display_rect.width()))),
+            max(180, int(round(self._display_rect.height()))),
+        )
+
+    def resizeEvent(self, event) -> None:
+        self._update_label_geometry()
+        self._render_to_label()
+        super().resizeEvent(event)
+
+    def set_frame_and_label(self, qimage: QImage, source_label: str) -> None:
+        self._video_qimage = qimage
+        self._active_source_label = source_label
+        self._render_to_label()
+
+    def set_selected_layer(self, key: str) -> None:
+        self.selected_layer = key
+        self._render_to_label()
+
+    def _render_to_label(self) -> None:
+        if self._video_qimage is not None and not self._video_qimage.isNull():
+            composed = QPixmap.fromImage(self._video_qimage)
+        else:
+            composed = QPixmap(1280, 720)
+            composed.fill(QColor("#111520"))
+
+        if composed.isNull():
+            return
+
+        cw, ch = composed.width(), composed.height()
+        p = QPainter(composed)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        # Camadas CG + Guias interativas do editor sobre o QPixmap
+        self.compositor.render_on_painter(
+            p,
+            QRectF(0, 0, cw, ch),
+            selected_layer=self.selected_layer,
+            draw_guides=self.show_guides,
+        )
+
+        # Etiqueta discreta da fonte ativa no canto inferior esquerdo
+        badge_rect = QRectF(14, max(10, ch - 36), min(460, cw - 28), 26)
+        p.fillRect(badge_rect, QColor(10, 14, 22, 190))
+        p.setPen(QColor("#38BDF8"))
+        p.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+        p.drawText(
+            badge_rect.adjusted(10, 0, -6, 0),
+            Qt.AlignmentFlag.AlignVCenter,
+            f"PGM • {self._active_source_label}",
+        )
+        p.end()
+
+        sz = self.lbl_monitor.size()
+        if sz.width() > 0 and sz.height() > 0:
+            composed = composed.scaled(
+                sz,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        self.lbl_monitor.setPixmap(composed)
 
     def _widget_to_virtual(self, pos: QPointF) -> Optional[QPointF]:
         r = self._display_rect
@@ -420,7 +490,7 @@ class ProgramMonitorWidget(QWidget):
                     self._drag_offset_v = QPointF(vpt.x() - cfg.x, vpt.y() - cfg.y)
                     self.setCursor(Qt.CursorShape.ClosedHandCursor)
                     self.layer_selected.emit(hit)
-                    self.update()
+                    self._render_to_label()
                     return
         super().mousePressEvent(event)
 
@@ -433,7 +503,7 @@ class ProgramMonitorWidget(QWidget):
             cfg.x = nx
             cfg.y = ny
             self.layer_moved.emit(self._dragging_layer, nx, ny)
-            self.update()
+            self._render_to_label()
             return
 
         if vpt is not None and self.compositor.engine.hit_test(vpt.x(), vpt.y()):
@@ -446,43 +516,9 @@ class ProgramMonitorWidget(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_layer:
             self._dragging_layer = None
             self.setCursor(Qt.CursorShape.OpenHandCursor)
-            self.update()
+            self._render_to_label()
             return
         super().mouseReleaseEvent(event)
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-
-        p.fillRect(self.rect(), QColor("#080A0F"))
-        self._display_rect = self._compute_16_9_rect()
-
-        # Quadro de vídeo ativo 16:9
-        if self._video_qimage is not None and not self._video_qimage.isNull():
-            p.drawImage(self._display_rect, self._video_qimage)
-        else:
-            p.fillRect(self._display_rect, QColor("#111520"))
-
-        # Camadas CG + Guias interativas do editor
-        self.compositor.render_on_painter(
-            p,
-            self._display_rect,
-            selected_layer=self.selected_layer,
-            draw_guides=self.show_guides,
-        )
-
-        # Moldura sutil do monitor PGM + etiqueta discreta da fonte ativa
-        p.setPen(QPen(QColor("#2A3347"), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(self._display_rect)
-
-        badge_rect = QRectF(self._display_rect.x() + 10, self._display_rect.bottom() - 28, 320, 22)
-        p.fillRect(badge_rect, QColor(10, 14, 22, 185))
-        p.setPen(QColor("#38BDF8"))
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.drawText(badge_rect.adjusted(8, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter, f"PGM • {self._active_source_label}")
-        p.end()
 
 
 # =============================================================================
@@ -567,10 +603,10 @@ class VozInCoreWindow(QMainWindow):
         )
         self.compositor = QtOverlayCompositor(self.overlay_engine)
 
-        # Buffers de vídeo recebidos das bancadas VozInPonto (Warm Stream -> corte <100ms!)
+        # Buffers de vídeo RGB contíguos recebidos das bancadas VozInPonto (Warm Stream -> corte <100ms!)
         self._frame_lock = threading.Lock()
-        self._channel_frames_bgr: Dict[int, Any] = {}
-        self._local_frame_bgr = None
+        self._channel_frames_rgb: Dict[int, Any] = {}
+        self._local_frame_rgb = None
         self._last_program_channel: int = -1
         self._selected_cg_layer: str = "cg1"
         self._updating_studio_ui: bool = False
@@ -1376,9 +1412,9 @@ class VozInCoreWindow(QMainWindow):
     # Callbacks de Vídeo & Renderização do Programa (25–30 FPS)
     # -------------------------------------------------------------------------
 
-    def _on_local_camera_frame(self, frame_bgr) -> None:
+    def _on_local_camera_frame(self, frame_rgb) -> None:
         with self._frame_lock:
-            self._local_frame_bgr = frame_bgr
+            self._local_frame_rgb = frame_rgb
 
     def _on_remote_video_jpeg(self, channel: int, jpeg_bytes: bytes) -> None:
         try:
@@ -1386,12 +1422,13 @@ class VozInCoreWindow(QMainWindow):
             import numpy as np  # type: ignore
 
             arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-            frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if frame is not None:
+            frame_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frame_bgr is not None:
+                frame_rgb = bgr_to_contiguous_rgb(frame_bgr)
                 with self._frame_lock:
-                    self._channel_frames_bgr[channel] = frame
-        except Exception:
-            pass
+                    self._channel_frames_rgb[channel] = frame_rgb
+        except Exception as exc:
+            logger.debug("Erro ao decodificar JPEG remoto do canal %d: %s", channel, exc)
 
     def _tick_program_render(self) -> None:
         active_ch = self.channel_mgr.active_video_channel
@@ -1406,12 +1443,12 @@ class VozInCoreWindow(QMainWindow):
             else:
                 self.overlay_engine.trigger_cg1_for_speaker("")
 
-        # Seleciona quadro fonte (Warm Stream do VozInPonto já em RAM -> corte < 100ms!)
+        # Seleciona quadro fonte RGB contíguo (Warm Stream do VozInPonto já em RAM -> corte < 100ms!)
         with self._frame_lock:
-            if active_ch > 0 and active_ch in self._channel_frames_bgr:
-                raw_bgr = self._channel_frames_bgr[active_ch]
+            if active_ch > 0 and active_ch in self._channel_frames_rgb:
+                raw_rgb = self._channel_frames_rgb[active_ch]
             else:
-                raw_bgr = self._local_frame_bgr
+                raw_rgb = self._local_frame_rgb
 
         src_label = "CÂMERA LOCAL (PLENÁRIO)"
         if active_ch > 0:
@@ -1420,18 +1457,16 @@ class VozInCoreWindow(QMainWindow):
             src_label = f"CH {active_ch:02d} — {st.name if st else ''}{pin_tag}"
 
         try:
-            import cv2  # type: ignore
-            import numpy as np  # type: ignore
+            if raw_rgb is None:
+                raw_rgb = make_placeholder_frame(self.out_w, self.out_h, f"VOZINCORE • {src_label}")
 
-            if raw_bgr is None:
-                raw_bgr = make_placeholder_frame(self.out_w, self.out_h, f"VOZINCORE • {src_label}")
-
-            graded_bgr = apply_ptz_and_color(raw_bgr, self.ptz_settings, (self.out_w, self.out_h))
-            rgb = np.ascontiguousarray(cv2.cvtColor(graded_bgr, cv2.COLOR_BGR2RGB))
-            base_qimg = QImage(
-                rgb.data, self.out_w, self.out_h, self.out_w * 3, QImage.Format.Format_RGB888
-            ).copy()
+            graded_rgb = apply_ptz_and_color(raw_rgb, self.ptz_settings, (self.out_w, self.out_h))
+            base_qimg = rgb_frame_to_qimage(graded_rgb)
         except ImportError:
+            base_qimg = QImage(self.out_w, self.out_h, QImage.Format.Format_RGB888)
+            base_qimg.fill(QColor("#111622"))
+        except Exception as exc:
+            logger.debug("Erro ao converter quadro PGM para QImage: %s", exc)
             base_qimg = QImage(self.out_w, self.out_h, QImage.Format.Format_RGB888)
             base_qimg.fill(QColor("#111622"))
 
@@ -1810,7 +1845,7 @@ class VozInCoreWindow(QMainWindow):
 
     def _on_toggle_guides(self, checked: bool) -> None:
         self.monitor.show_guides = checked
-        self.monitor.update()
+        self.monitor._render_to_label()
 
     def _on_monitor_layer_selected(self, key: str) -> None:
         self._select_cg_layer(key)
@@ -1909,7 +1944,7 @@ class VozInCoreWindow(QMainWindow):
         if new_media != cfg.image_path:
             cfg.image_path = new_media
             self.compositor.media_cache.invalidate()
-        self.monitor.update()
+        self.monitor._render_to_label()
 
     def _on_layer_vis_toggled(self, key: str, visible: bool) -> None:
         if self._updating_studio_ui:

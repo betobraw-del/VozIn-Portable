@@ -53,6 +53,7 @@ from vozin.video_pipeline import (
     LocalVideoCapturer,
     WasapiLoopbackCapturer,
     enumerate_webcams,
+    rgb_frame_to_qimage,
 )
 from vozin.win32_native import Win32NativeBridge, list_visible_windows
 
@@ -376,6 +377,7 @@ class MiniFloatingWindow(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
+        self.setMinimumSize(180, 102)
         self.setStyleSheet("background-color:#0B0E15; border:2px solid #00A8E8; border-radius:8px;")
         self.resize(int(mini_cfg.get("width", 360)), int(mini_cfg.get("height", 204)))
         self.move(int(mini_cfg.get("x", 40)), int(mini_cfg.get("y", 60)))
@@ -383,6 +385,16 @@ class MiniFloatingWindow(QWidget):
         self._frame: Optional[QImage] = None
         self._dragging = False
         self._drag_offset = QPoint()
+
+        # QLabel de vídeo com setScaledContents(True) e tamanho mínimo > 0
+        self.lbl_video = QLabel("VOZIN • RETORNO AO VIVO", self)
+        self.lbl_video.setMinimumSize(160, 90)
+        self.lbl_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_video.setScaledContents(True)
+        self.lbl_video.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_video.setStyleSheet(
+            "background-color:#0B0E15; color:#7CC6FE; font-weight:700; border:none;"
+        )
 
         # Botões sobrepostos no canto superior direito
         self.btn_max = QPushButton("⛶", self)
@@ -407,32 +419,36 @@ class MiniFloatingWindow(QWidget):
         self.dismissed.emit()
 
     def _position_overlay_buttons(self) -> None:
+        self.lbl_video.setGeometry(2, 2, max(160, self.width() - 4), max(90, self.height() - 4))
         self.btn_close.move(self.width() - 34, 6)
         self.btn_max.move(self.width() - 66, 6)
+        self.btn_max.raise_()
+        self.btn_close.raise_()
 
     def resizeEvent(self, event) -> None:
         self._position_overlay_buttons()
+        if self._frame is not None and not self._frame.isNull():
+            self._apply_pixmap(self._frame)
         super().resizeEvent(event)
 
+    def _apply_pixmap(self, img: QImage) -> None:
+        pix = QPixmap.fromImage(img)
+        if not pix.isNull():
+            target = self.lbl_video.size()
+            if target.width() > 0 and target.height() > 0:
+                pix = pix.scaled(
+                    target,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            self.lbl_video.setPixmap(pix)
+
     def set_frame(self, img: QImage) -> None:
+        if img is None or img.isNull():
+            return
         self._frame = img
         if self.isVisible():
-            self.update()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor("#0B0E15"))
-        if self._frame is not None and not self._frame.isNull():
-            p.drawImage(self.rect().adjusted(2, 2, -2, -2), self._frame)
-        else:
-            p.setPen(QColor("#7CC6FE"))
-            p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "VOZIN • RETORNO AO VIVO")
-        p.setPen(QPen(QColor("#00A8E8"), 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
-        p.end()
+            self._apply_pixmap(img)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -465,7 +481,11 @@ class MiniFloatingWindow(QWidget):
 # =============================================================================
 
 class ReturnVideoCanvas(QWidget):
-    """Exibe o stream de retorno vindo do VozInCore + PiP espelhado local no canto inferior direito."""
+    """
+    Exibe o stream de retorno vindo do VozInCore em um ``QLabel`` (16:9) +
+    Self-Preview Local (PiP) espelhado em ``QLabel`` dedicado com ``setScaledContents(True)``
+    e tamanho mínimo > 0 no canto inferior direito.
+    """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -473,30 +493,44 @@ class ReturnVideoCanvas(QWidget):
         self._local_pip_img: Optional[QImage] = None
         self._status_overlay: str = "Aguardando sinal do VozInCore..."
         self.setMinimumSize(640, 360)
+        self.setStyleSheet("background-color:#090C12;")
 
-    def set_return_frame(self, img: QImage) -> None:
-        self._return_img = img
-        self.update()
+        # 1) QLabel principal do vídeo de retorno do Core
+        self.lbl_return = QLabel(self._status_overlay, self)
+        self.lbl_return.setMinimumSize(320, 180)
+        self.lbl_return.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_return.setScaledContents(True)
+        self.lbl_return.setStyleSheet(
+            "background-color:#121724; color:#94A3B8; font-size:13px; font-weight:700; border:1px solid #262C3C;"
+        )
 
-    def set_local_pip_frame(self, img: QImage) -> None:
-        self._local_pip_img = img
-        self.update()
+        # 2) Moldura + QLabel dedicado do Self-Preview Local (PiP)
+        self.pip_frame = QFrame(self)
+        self.pip_frame.setMinimumSize(200, 114)
+        self.pip_frame.setStyleSheet(
+            "QFrame { background-color:#0F131E; border:2px solid #38BDF8; border-radius:6px; }"
+        )
 
-    def set_status_text(self, text: str) -> None:
-        self._status_overlay = text
-        self.update()
+        self.lbl_pip = QLabel("Preview Local", self.pip_frame)
+        self.lbl_pip.setMinimumSize(196, 110)
+        self.lbl_pip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_pip.setScaledContents(True)
+        self.lbl_pip.setStyleSheet(
+            "background-color:#0F131E; color:#64748B; font-size:10px; border:none;"
+        )
 
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.lbl_pip_badge = QLabel("SUA CÂMERA (PiP)", self.pip_frame)
+        self.lbl_pip_badge.setFixedSize(118, 18)
+        self.lbl_pip_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_pip_badge.setStyleSheet(
+            "background-color:rgba(10,15,25,195); color:#E2E8F0; font-size:8px; font-weight:700; border:none; border-radius:3px;"
+        )
+        self._layout_children()
 
-        p.fillRect(self.rect(), QColor("#090C12"))
-
-        # Retângulo 16:9 centralizado para o vídeo de retorno
-        w, h = self.width(), self.height()
+    def _layout_children(self) -> None:
+        w, h = max(320, self.width()), max(180, self.height())
         ratio = 16.0 / 9.0
-        if w / max(1, h) > ratio:
+        if w / float(h) > ratio:
             dh = h
             dw = int(dh * ratio)
             dx = (w - dw) // 2
@@ -506,45 +540,61 @@ class ReturnVideoCanvas(QWidget):
             dh = int(dw / ratio)
             dx = 0
             dy = (h - dh) // 2
-        main_rect = QRect(dx, dy, dw, dh)
 
+        self.lbl_return.setGeometry(dx, dy, max(320, dw), max(180, dh))
+
+        pip_w = max(200, min(300, int(dw * 0.27)))
+        pip_h = max(114, int(pip_w * 9 / 16))
+        pip_x = max(dx + 8, dx + dw - pip_w - 14)
+        pip_y = max(dy + 8, dy + dh - pip_h - 14)
+        self.pip_frame.setGeometry(pip_x, pip_y, pip_w, pip_h)
+        self.lbl_pip.setGeometry(2, 2, max(196, pip_w - 4), max(110, pip_h - 4))
+        self.lbl_pip_badge.move(6, 6)
+        self.pip_frame.raise_()
+        self.lbl_pip_badge.raise_()
+
+    def resizeEvent(self, event) -> None:
+        self._layout_children()
         if self._return_img is not None and not self._return_img.isNull():
-            p.drawImage(main_rect, self._return_img)
-        else:
-            p.fillRect(main_rect, QColor("#121724"))
-            p.setPen(QColor("#94A3B8"))
-            p.setFont(QFont("Segoe UI", 13, QFont.Weight.Bold))
-            p.drawText(main_rect, Qt.AlignmentFlag.AlignCenter, self._status_overlay)
-
-        # Self-Preview Local (PiP) no canto inferior direito — espelhado localmente (zero tráfego de rede)
-        pip_w = max(160, min(280, int(main_rect.width() * 0.25)))
-        pip_h = int(pip_w * 9 / 16)
-        pip_rect = QRect(
-            main_rect.right() - pip_w - 14,
-            main_rect.bottom() - pip_h - 14,
-            pip_w,
-            pip_h,
-        )
-
-        p.fillRect(pip_rect, QColor("#0F131E"))
+            self.set_return_frame(self._return_img)
         if self._local_pip_img is not None and not self._local_pip_img.isNull():
-            p.drawImage(pip_rect, self._local_pip_img)
-        else:
-            p.setPen(QColor("#64748B"))
-            p.setFont(QFont("Segoe UI", 9))
-            p.drawText(pip_rect, Qt.AlignmentFlag.AlignCenter, "Preview Local")
+            self.set_local_pip_frame(self._local_pip_img)
+        super().resizeEvent(event)
 
-        p.setPen(QPen(QColor("#38BDF8"), 2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(pip_rect, 6, 6)
+    def set_return_frame(self, img: QImage) -> None:
+        if img is None or img.isNull():
+            return
+        self._return_img = img
+        pix = QPixmap.fromImage(img)
+        if not pix.isNull():
+            sz = self.lbl_return.size()
+            if sz.width() > 0 and sz.height() > 0:
+                pix = pix.scaled(
+                    sz,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            self.lbl_return.setPixmap(pix)
 
-        # Legenda discreta do PiP
-        lbl_rect = QRect(pip_rect.left() + 6, pip_rect.top() + 6, 112, 18)
-        p.fillRect(lbl_rect, QColor(10, 15, 25, 190))
-        p.setPen(QColor("#E2E8F0"))
-        p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-        p.drawText(lbl_rect, Qt.AlignmentFlag.AlignCenter, "SUA CÂMERA (PiP)")
-        p.end()
+    def set_local_pip_frame(self, img: QImage) -> None:
+        if img is None or img.isNull():
+            return
+        self._local_pip_img = img
+        pix = QPixmap.fromImage(img)
+        if not pix.isNull():
+            sz = self.lbl_pip.size()
+            if sz.width() > 0 and sz.height() > 0:
+                pix = pix.scaled(
+                    sz,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            self.lbl_pip.setPixmap(pix)
+
+    def set_status_text(self, text: str) -> None:
+        self._status_overlay = text
+        if self._return_img is None:
+            self.lbl_return.setText(text)
 
 
 # =============================================================================
@@ -750,7 +800,7 @@ class VozInPontoController(QMainWindow):
             width=int(vid_cfg.get("capture_width", 1280)),
             height=int(vid_cfg.get("capture_height", 720)),
             fps=int(vid_cfg.get("live_fps", 25)),
-            on_frame=self._on_local_captured_bgr,
+            on_frame=self._on_local_captured_rgb,
         )
         self.capturer.start()
 
@@ -765,25 +815,23 @@ class VozInPontoController(QMainWindow):
     # Pipeline de Vídeo: Warm Stream (< 100ms cut) & Self-Preview Espelhado (PiP)
     # -------------------------------------------------------------------------
 
-    def _on_local_captured_bgr(self, frame_bgr) -> None:
+    def _on_local_captured_rgb(self, frame_rgb) -> None:
         """
-        Recebe cada quadro da instância ÚNICA de VideoCapture (via CAMERA_REGISTRY):
-        1. Atualiza PiP espelhado localmente (zero tráfego de rede, mesma captura única).
+        Recebe cada quadro RGB contíguo da instância ÚNICA de VideoCapture (via CAMERA_REGISTRY):
+        1. Atualiza o QLabel do PiP espelhado localmente via QImage(...).copy() (zero tráfego de rede).
         2. Envia Warm Stream contínuo leve (muted) ou Live Stream imediato (unmuted/no ar).
         """
         try:
             import cv2  # type: ignore
             import numpy as np  # type: ignore
 
-            # 1) Self-Preview local espelhado (PiP) somente quando janela principal estiver visível
-            if self._main_window_visible:
-                pip_bgr = cv2.resize(frame_bgr, (320, 180), interpolation=cv2.INTER_LINEAR)
-                if self.capturer.source_type == "webcam":
-                    pip_bgr = cv2.flip(pip_bgr, 1)  # Espelhado horizontalmente
-                pip_rgb = np.ascontiguousarray(cv2.cvtColor(pip_bgr, cv2.COLOR_BGR2RGB))
-                qimg = QImage(
-                    pip_rgb.data, 320, 180, 320 * 3, QImage.Format.Format_RGB888
-                ).copy()
+            # 1) Self-Preview local espelhado (PiP) — sempre gera QImage com .copy()
+            pip_rgb = cv2.resize(frame_rgb, (320, 180), interpolation=cv2.INTER_LINEAR)
+            if self.capturer.source_type == "webcam":
+                pip_rgb = cv2.flip(pip_rgb, 1)  # Espelhado horizontalmente
+            pip_rgb = np.ascontiguousarray(pip_rgb)
+            qimg = rgb_frame_to_qimage(pip_rgb)
+            if not qimg.isNull():
                 self.signals.local_preview_ready.emit(qimg)
 
             # 2) Transmissão Otimizada (Warm Stream vs Live Stream)
@@ -800,16 +848,17 @@ class VozInPontoController(QMainWindow):
                 return
             self._last_tx_ts = now
 
-            tx_frame = frame_bgr
+            tx_rgb = frame_rgb
             if not is_live:
                 # Warm Stream leve em resolução compacta para manter buffer quente sem pesar na LAN
-                tx_frame = cv2.resize(frame_bgr, (480, 270), interpolation=cv2.INTER_LINEAR)
+                tx_rgb = cv2.resize(frame_rgb, (480, 270), interpolation=cv2.INTER_LINEAR)
 
-            ok, enc = cv2.imencode(".jpg", tx_frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_q])
+            tx_bgr = cv2.cvtColor(tx_rgb, cv2.COLOR_RGB2BGR)
+            ok, enc = cv2.imencode(".jpg", tx_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_q])
             if ok:
                 self.net_client.send_video_frame(enc.tobytes(), is_live=is_live)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Erro no pipeline de vídeo local do VozInPonto: %s", exc)
 
     def _on_return_jpeg_bytes(self, jpeg_bytes: bytes) -> None:
         img = QImage.fromData(jpeg_bytes, "JPG")
