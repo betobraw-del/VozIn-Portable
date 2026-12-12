@@ -15,6 +15,14 @@ jobs:
           $req = Get-ChildItem -Recurse -Filter "requirements.txt" | Select-Object -First 1
           if ($req) { pip install -r $req.FullName }
           pip install pyinstaller pillow
+      - name: Baixar FFmpeg oficial para Windows
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "ffmpeg.zip"
+          Expand-Archive -Path "ffmpeg.zip" -DestinationPath "ffmpeg_temp" -Force
+          $ffmpegExe = Get-ChildItem -Path "ffmpeg_temp" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "bin"
+          Copy-Item -Path $ffmpegExe.FullName -Destination "bin\ffmpeg.exe" -Force
       - name: Organizar pacote e compilar PlenarioTV com icones
         run: |
           $ErrorActionPreference = "Stop"
@@ -50,6 +58,9 @@ jobs:
           Copy-Item -Path "dist\PlenarioTV_Cliente\*" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force
           if (Test-Path "config") { Copy-Item -Path "config" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force }
           if (Test-Path "assets") { Copy-Item -Path "assets" -Destination "dist_final\PlenarioTV_Portable\" -Recurse -Force }
+          
+          $binFfmpeg = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -Filter "ffmpeg.exe" | Where-Object { $_.FullName -like "*\bin\ffmpeg.exe" } | Select-Object -First 1
+          if ($binFfmpeg) { Copy-Item -Path $binFfmpeg.FullName -Destination "dist_final\PlenarioTV_Portable\ffmpeg.exe" -Force }
       - name: Salvar ZIP para Download
         uses: actions/upload-artifact@v4
         with:
