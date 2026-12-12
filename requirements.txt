@@ -1,9 +1,10 @@
 # PlenárioTV — Dependências da Suíte Portable Broadcast (TCE-PE)
 # IMPORTANTE: Nenhuma biblioteca de hook global de teclado (pynput/keyboard) é utilizada.
 # Atalhos globais utilizam exclusivamente ctypes.windll.user32.RegisterHotKey.
-# Captura de câmeras utiliza nativamente PySide6.QtMultimedia (QMediaDevices / QCamera / QVideoSink).
+# Câmeras listadas via QMediaDevices.videoInputs() e capturadas via PyAV (av / DirectShow + FFmpeg software).
 
 PySide6>=6.7.0
+av>=12.0.0
 opencv-python>=4.9.0
 numpy>=1.26.0
 psutil>=5.9.8

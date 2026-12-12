@@ -2115,7 +2115,7 @@ class PlenarioTVCoreWindow(QMainWindow):
         for desc in cameras:
             self.cmb_local_cam.addItem(f"📷 {desc}", desc)
         if not cameras:
-            self.cmb_local_cam.addItem("📷 Nenhuma câmera detectada (QtMultimedia)", "")
+            self.cmb_local_cam.addItem("📷 Nenhuma câmera detectada (QMediaDevices)", "")
 
         pos = self.cmb_local_cam.findData(saved_name) if saved_name else -1
         if pos >= 0:
@@ -2138,7 +2138,7 @@ class PlenarioTVCoreWindow(QMainWindow):
         if hasattr(self, "local_capturer"):
             self.local_capturer.set_source("webcam", camera_name=cam_name)
         save_json_config("core_config.json", self.config)
-        self.statusBar().showMessage(f"Câmera local do servidor alterada para '{cam_name}' (QtMultimedia).", 4000)
+        self.statusBar().showMessage(f"Câmera local do servidor alterada para '{cam_name}' (PyAV DirectShow).", 4000)
 
     # -------------------------------------------------------------------------
     # Ações CG Studio & Monitor Visual Interativo

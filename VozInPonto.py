@@ -740,7 +740,7 @@ class PlenarioTVClienteController(QMainWindow):
 
         btn_refresh_src = QPushButton("🔄")
         btn_refresh_src.setFixedWidth(34)
-        btn_refresh_src.setToolTip("Atualizar lista de Câmeras (QtMultimedia) e Janelas abertas")
+        btn_refresh_src.setToolTip("Atualizar lista de Câmeras (DirectShow / PyAV) e Janelas abertas")
         btn_refresh_src.clicked.connect(self._populate_video_sources)
         bh.addWidget(btn_refresh_src)
 
@@ -767,7 +767,7 @@ class PlenarioTVClienteController(QMainWindow):
         self.cmb_source.blockSignals(True)
         self.cmb_source.clear()
 
-        # 1) Câmeras nativas listadas via QMediaDevices.videoInputs() (device.description() direto)
+        # 1) Câmeras listadas via QMediaDevices.videoInputs() (device.description() direto)
         cameras = enumerate_webcams()
         for desc in cameras:
             self.cmb_source.addItem(f"📷 {desc}", ("webcam", desc, 0))
@@ -797,7 +797,7 @@ class PlenarioTVClienteController(QMainWindow):
         self.cmb_source.blockSignals(False)
 
     # -------------------------------------------------------------------------
-    # Subsistemas: Rede Auto-Discovery, Captura Nativa QtMultimedia e Loopback WASAPI
+    # Subsistemas: Rede Auto-Discovery, Captura PyAV DirectShow e Loopback WASAPI
     # -------------------------------------------------------------------------
 
     def _init_subsystems(self) -> None:
@@ -814,7 +814,7 @@ class PlenarioTVClienteController(QMainWindow):
         )
         self.net_client.start()
 
-        # Captura local nativa PySide6.QtMultimedia (instanciada e iniciada ESTRITAMENTE na GUI Thread)
+        # Captura local via PyAV (DirectShow + FFmpeg software RGB24)
         self.capturer = LocalVideoCapturer(
             source_type=str(vid_cfg.get("source_type", "webcam")),
             camera_name=str(vid_cfg.get("camera_name", "")),
@@ -825,7 +825,6 @@ class PlenarioTVClienteController(QMainWindow):
             on_status=lambda msg: self.signals.pip_status_changed.emit(msg),
             parent=self,
         )
-        # Inicia na GUI Thread assim que o loop de eventos Qt estiver ativo
         QTimer.singleShot(0, self.capturer.start)
 
         self.audio_loopback = WasapiLoopbackCapturer(
@@ -836,12 +835,12 @@ class PlenarioTVClienteController(QMainWindow):
         self.audio_loopback.start()
 
     # -------------------------------------------------------------------------
-    # Pipeline de Vídeo: QtMultimedia QImage -> PiP + OpenCV JPEG Warm/Live Stream
+    # Pipeline de Vídeo: PyAV DirectShow QImage -> PiP + OpenCV JPEG Warm/Live Stream
     # -------------------------------------------------------------------------
 
     def _on_local_captured_qimage(self, qimg: QImage) -> None:
         """
-        Recebe cada ``QImage`` (Format_RGB888 já copiado via ``.copy()``) do ``QVideoSink``:
+        Recebe cada ``QImage`` (Format_RGB888 já copiado via ``.copy()``) do capturador PyAV DirectShow:
         1. Exibe diretamente no QLabel do PiP espelhado localmente (zero tráfego de rede).
         2. Redimensiona e comprime em JPEG via OpenCV apenas para envio UDP (Warm/Live Stream).
         """
